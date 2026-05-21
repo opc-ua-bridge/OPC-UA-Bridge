@@ -1,30 +1,100 @@
-# 长期记忆
+# 工作区完整记忆
 
-> 更新时间：2026-05-21 16:20
+> 更新时间：2026-05-21 16:35
+> 工作区：`C:\Users\Administrator\WorkBuddy\2026-05-21-10-09-10\`
+> 记忆仓库：WorkBuddy workbuddy/memory/ + GitHub 仓库
 
-## 系统环境
+---
+
+## 第一部分：用户画像
+
+| 维度 | 描述 |
+|------|------|
+| 领域背景 | 工业自动化 / 工控系统，熟悉 OPC UA 协议 |
+| 技术偏好 | 倾向于可落地的架构方案，不只是理论 |
+| 工作风格 | 问题导向，直接切入技术细节 |
+
+---
+
+## 第二部分：用户习惯偏好（AI 必须遵守）
+
+| 规则 | 说明 |
+|------|------|
+| 报表时间戳 | 精确到秒（`YYYY-MM-DD HH:MM:SS`），不需要毫秒/微秒 |
+| 报表数值 | 浮点数保留 2 位小数（`round(value, 2)`） |
+| 报表节点显示 | 只显示位号部分（去掉 `ns=1;s=` 前缀），如 `FIT_05R201F01.PV` |
+| 适用范围 | 所有 Excel 报表、数据表格输出 |
+| 交付前验证 | 任务完成后先自行检查/验证一遍再交付，必须验证核心功能正常 |
+| 先想后做 | 执行大操作前先评估影响范围，列出可能受影响的依赖和服务 |
+| 遇错先查 | 库兼容性报错第一时间查 GitHub Issues / 官方文档 |
+| 软件安装路径 | 默认装到 D 盘（`D:\`），除非软件本身有特殊要求 |
+| 专家协作 | 架构选型、代码质量、部署运维等任务主动召唤专家 Skill |
+| 新增节点预热 | 新增到 config.py 的节点必须通过 API 预热订阅，否则 SQLite 无数据 |
+| git push | 由用户手动触发，不配置自动 push；用户说"推送"时默认推送所有有用内容（记忆、日志、代码等） |
+| 记忆管理 | 长期记忆统一在 WorkBuddy memory/ 同步到 Git 仓库 |
+
+---
+
+## 第三部分：系统环境
 
 | 项目 | 值 |
 |------|-----|
-| OS | Windows 10 22H2，用户 Administrator |
-| Python venv | D:\opcua_venv（Python 3.13.12，managed 版创建） |
+| OS | Windows 10 22H2 (Build 19045)，用户 Administrator |
+| GitHub | 用户名 `<维护者账号>`，仓库 `OPC-UA-Bridge` |
+| Python | D:\opcua_venv（Python 3.13.12，managed 版创建） |
 | Git | D:\Program Files\Git，需绝对路径调用 |
-| NSSM | D:\Tools\nssm.exe（v2.24 64-bit） |
-| 永久路由 | ***/24 → 192.168.10.1（接口 <IP>） |
+| Chrome | `C:\Program Files\Google\Chrome\Application\chrome.exe` |
+| NSSM | `D:\Tools\nssm.exe`（v2.24 64-bit），Windows 服务管理 |
+| 网络路由 | 永久路由 `***/24 → 192.168.10.1`（接口 <IP>） |
 
-## OPC-UA-Bridge 项目
+---
+
+## 第四部分：OPC-UA-Bridge 项目（当前状态 2026-05-21）
+
+### 项目概况
 
 | 项目 | 值 |
 |------|-----|
-| 项目路径 | C:\Users\Administrator\WorkBuddy\2026-05-21-10-09-10\OPC-UA-Bridge\opcua_api_bridge |
-| GitHub | https://github.com/<维护者账号>/OPC-UA-Bridge（已改公有） |
-| OPC UA 服务器 | opc.tcp://***:****（无安全策略，只支持 1 Session） |
-| Bridge 服务 | OPCUABridge（AUTO_START，端口 8000，退出码 0/2 不重启） |
-| Scheduler 服务 | OPCUAScheduler（AUTO_START，退出码 0 不重启） |
-| Dashboard | http://localhost:8000/dashboard（实时+历史+导出） |
-| 存储 | SQLite（./data/history.db，WAL 模式，7天保留） |
+| 项目路径 | `C:\Users\Administrator\WorkBuddy\2026-05-21-10-09-10\OPC-UA-Bridge\opcua_api_bridge` |
+| GitHub | `https://github.com/<维护者账号>/OPC-UA-Bridge` |
+| 技术栈 | FastAPI + asyncua + SQLite + openpyxl + Chart.js |
+| 版本 | v3.0.0 |
 
-## Dashboard 功能
+### OPC UA 服务器
+
+| 项目 | 值 |
+|------|-----|
+| 服务器地址 | `opc.tcp://***:****` |
+| 本机 IP | `<IP>` |
+| 安全策略 | 无安全连接 |
+| Session 限制 | 最大 **1 个** |
+| Read 支持 | ❌ 必须用 Subscription 订阅 |
+| 历史数据 | ❌ 不支持，桥接器自建 SQLite |
+
+### 当前订阅节点（与报表一致）
+
+| 类型 | 节点 | 说明 |
+|------|------|------|
+| FIT.PV | R301~R310 各 1 个（共 10） | 瞬时流量 kg/h |
+| FIQ.OUT | R301~R310 各 1 个（共 10） | 累计流量 |
+| 总计 | **20 节点** | 来源：`reporter/config.py` REPORT_NODES（唯一权威来源） |
+
+### Windows 服务（当前）
+
+| 服务名 | 命令 | 端口 | 启动类型 |
+|--------|------|------|----------|
+| OPCUABridge | `D:\opcua_venv\Scripts\uvicorn.exe src.api.main:app --host 0.0.0.0 --port 8000` | 8000 | AUTO_START |
+| OPCUAScheduler | `D:\opcua_venv\Scripts\python.exe reporter/scheduler.py` | — | AUTO_START |
+
+### NSSM Recovery 策略
+
+| 退出码 | OPCUABridge | OPCUAScheduler |
+|--------|-------------|----------------|
+| 0（正常退出） | 不重启 | 不重启 |
+| 1（运行异常） | 重启 | 重启 |
+| 2（参数错误） | 不重启 | — |
+
+### Dashboard（2026-05-21 新增）
 
 | 功能 | 说明 |
 |------|------|
@@ -32,40 +102,93 @@
 | 历史查询 | `POST /api/v1/history/query`，时间桶采样，Chart.js 趋势图 |
 | Excel 导出 | `POST /api/v1/history/export`，固定时间桶对齐，每行一个间隔 |
 
-## 用户偏好
+### SQLite 历史库
 
-| 规则 | 说明 |
-|------|------|
-| 软件安装路径 | 默认装到 D 盘 |
-| git push | 手动触发，不自动推送 |
-| 报表数值 | 保留 2 位小数 |
-| 报表节点 | 只显示位号部分（去掉 ns=1;s= 前缀） |
-| 订阅节点 | R301~R310 共 10 反应器，每家仅 F01：10×FIT.PV + 10×FIQ.OUT |
-| 节点权威来源 | reporter/config.py 中的 REPORT_NODES 列表（唯一标准） |
-| 数字格式 | 保留 2 位小数 |
+- 路径：`opcua_api_bridge/data/history.db`
+- WAL 模式 + 7 天自动清理
 
-## 核心教训（2026-05-21 项目实施总结）
+### 项目模块清单（v7 遗留 + v3 新增）
 
-### 1. 节点列表：永远找权威来源
-- `reporter/config.py` 的 `REPORT_NODES` 是唯一标准
-- 凭空捏造会导致遗漏节点或包含不存在的节点
-- 所有地方（main.py、dashboard.html、config.py）必须对齐同一来源
+| 模块 | 文件 | 说明 |
+|------|------|------|
+| API 主应用 | `src/api/main.py` | v3.0.0，FastAPI + Dashboard + 历史查询/导出 |
+| OPC UA 客户端 | `src/opcua_client/client.py` | v7.0.0，极简退避版：统一 _retry_after 控制重连，300 秒无推送视为断连 |
+| 配置管理 | `src/config/settings.py` | pydantic-settings |
+| 健康检查 | `src/monitoring/health.py` | v3.0.0，检查采集状态 + 缓存新鲜度 + 推送年龄 |
+| 历史存储 | `src/storage/__init__.py` | HistoryDB 异步 SQLite（WAL、buffer 批量写入、7 天清理、分表） |
+| 调度器 | `reporter/scheduler.py` | 直读 SQLite + warmup 预热 + 文件锁检测 |
+| Excel 报表 | `reporter/excel_report.py` | 追加式报表 |
+| 报表配置 | `reporter/config.py` | 20 个 R3xx 节点（10 FIT PV + 10 FIQ OUT），间隔 1 分钟 |
+| Dashboard | `dashboard.html` | **新增**：纯静态看板，Chart.js 趋势图 + Excel 导出 |
 
-### 2. Bridge 启动顺序：add_nodes() 必须在 start() 之前
-- 订阅发生在 `_connect_opc()` 阶段
-- `_collect_nodes` 为空 → 0 节点订阅 → 15s 超时 → 退避 499s
-- 修复：lifespan 中先 `add_nodes()` 再 `start()`
+---
 
-### 3. Chart.js 两个坑
-- **ctx 冲突**：`destroy()` 后 canvas 保留 2D 上下文 → 销毁后必须 `remove()` + `createElement('canvas')` 重建
-- **时间轴依赖**：v4 的 `type: 'time'` 需外部适配器 → 改用 `type: 'linear'` + 毫秒时间戳 + 手动格式化 tick，零外部依赖
+## 第五部分：云端部署（历史参考）
 
-### 4. 多源数据对齐：时间桶优于精确匹配
-- 不同节点的采集时间戳毫秒不可能相同
-- `p["timestamp"] == ts` 永远匹配失败 → 改用固定间隔时间桶，每桶取最新值
-- 时间桶 = `start_time + bucket_index × interval_seconds`
+| 项目 | 值 |
+|------|-----|
+| TDSQL-C MySQL | 上海，`sh-cynosdbmysql-grp-4f512ckw.sql.tencentcdb.com:21397` |
+| VPC | `vpc-dh9ul32a`，子网 `subnet-ob3fhqkf` |
+| 数据库 | `opcua_db`，用户 `opcua_user` |
+| 代码位置 | `opcua_bridge_cloud/` + `scf_browser_scripts/` |
 
-### 5. NSSM 服务修正
-- AppParameters 不需要 `-m uvicorn` 前缀
-- 退出码 0/2 不重启（正常退出 + 参数错误），1 重启（运行异常）
-- `Restart-Service` 可能不够快，需 `sc query` 确认后等待 OPC 重连
+---
+
+## 第六部分：经验教训
+
+### 历史教训（v7 时期）
+
+| 问题 | 根因 | 解决方案 |
+|------|------|----------|
+| 读值返回 Bad | 服务器不支持 Read | 必须用 Subscription 订阅 |
+| 历史数据稀疏 | 值不变不推送 | 60 秒定期轮询强制写缓存 |
+| 调度器成功率 48% | append 清空合并单元格报错 | 首次新建 + 后续只追加新行 |
+| 报表数据不更新 | 新节点未预热订阅 | warmup_subscriptions() 启动预热 |
+| Session 断了健康检查仍报 healthy | is_connected() 只看布尔标志 | 改为检查 _last_data_time 新鲜度（120s 超时） |
+| 死值和断连无法区分 | v6 只检查 session 对象是否在内存里 | v7 推送超时检测：300 秒无推送 = 断连 + 心跳写入 |
+| 推送超时 30s 误判断连 | 只订阅 5 个同类型节点，值全不变 | PUSH_TIMEOUT 30s→300s + 新增节点分散相关性 |
+
+### 2026-05-21 项目重建教训（6 大坑）
+
+| # | 问题 | 根因 | 教训 |
+|---|------|------|------|
+| 1 | 订阅节点列表错误 | 凭空捏造 R301~R305 F01+F02，未参照 `reporter/config.py` | **永远找权威来源**：节点列表以 `config.py` 的 `REPORT_NODES` 为准 |
+| 2 | Bridge 心跳崩溃 | `self._yielded` 不存在（AttributeError） | **API 先读后写**：调用属性前确认方法名，`is_yielded()` vs `_yielded` |
+| 3 | 启动 0 节点订阅 | `_collect_nodes` 为空，`add_nodes()` 必须在 `start()` 之前 | **理解启动顺序**：订阅发生在 `_connect_opc()` 时，节点必须提前注册 |
+| 4 | Canvas 上下文冲突 | Chart.js `destroy()` 不清理 2D context | **重建优于销毁**：Chart.js 复用时销毁后重建 canvas DOM |
+| 5 | 日期适配器缺失 | Chart.js v4 时间轴需外部适配器 | **换方案优于补依赖**：`type: 'linear'` + 毫秒时间戳 + 手动格式化 tick |
+| 6 | Excel 时间不对齐 + 空白 | 精确字符串匹配时间戳，毫秒不同致匹配失败 | **时间桶对齐**：不同源数据按固定间隔分桶，不依赖精确时间戳 |
+| — | 旧 MEMORY.md 被覆盖 | 整合记忆时误用 Write 覆盖而非 Edit 追加 | **整合记忆用 Edit 追加**，不得覆盖已有内容 |
+
+---
+
+## 第七部分：工作流程规则
+
+### 文件清理流程
+1. 全面扫描目录树，不遗漏任何角落
+2. 分析分类：区分核心文件 vs 无用文件
+3. 列表确认：列出所有待删除项 + 原因，请用户逐项确认
+4. 执行删除
+5. 生成记忆记录结果
+
+### Git 推送流程
+1. `git status` + `git ls-files` 确保无遗漏
+2. `git add` 所有有价值文件（代码 + 记忆 + 日志）
+3. `git commit` 提交
+4. `git push origin main`
+
+### 记忆整合流程（重要！）
+- 整合已有记忆时使用 **Edit 追加**，不得用 Write 覆盖
+- MEMORY.md 是累积记录，不是重建文档
+
+**核心原则**：一个不落推送 git
+
+---
+
+## 第八部分：已安装 Skills
+
+find-skills、python-backend、fastapi、docker-compose、node-red-manager
+
+---
+
+_后续增量记录在 `memory/YYYY-MM-DD.md`，长期经验沉淀在本文件。_
