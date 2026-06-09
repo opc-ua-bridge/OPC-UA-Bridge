@@ -1,6 +1,6 @@
-# 工作区完整记忆
+﻿# 工作区完整记忆
 
-> 更新时间：2026-06-05 13:30
+> 更新时间：2026-06-10 01:40
 > 工作区：`C:\Users\Administrator\WorkBuddy\2026-05-21-10-09-10\`
 > 记忆仓库：WorkBuddy workbuddy/memory/ + GitHub 仓库
 
@@ -42,7 +42,7 @@
 |------|-----|
 | OS | Windows 10 22H2 (Build 19045)，用户 Administrator |
 | GitHub | 用户名 `<维护者账号>`，仓库 `OPC-UA-Bridge` |
-| Python | D:\opcua_venv（Python 3.13.12，managed 版创建） |
+| Python | C:\Users\Administrator\.workbuddy\binaries\python\versions\3.13.12\python.exe（managed 版） |
 | Git | D:\Program Files\Git，需绝对路径调用 |
 | Chrome | `C:\Program Files\Google\Chrome\Application\chrome.exe` |
 | NSSM | `D:\Tools\nssm.exe`（v2.24 64-bit），Windows 服务管理 |
@@ -91,8 +91,8 @@
 
 | 服务名 | 命令 | 端口 | 启动类型 |
 |--------|------|------|----------|
-| OPCUABridge | `D:\opcua_venv\Scripts\uvicorn.exe src.api.main:app --host 0.0.0.0 --port 8000` | 8000 | AUTO_START |
-| OPCUAScheduler | `D:\opcua_venv\Scripts\python.exe reporter/scheduler.py` | — | AUTO_START |
+| OPCUABridge | `C:\Users\Administrator\.workbuddy\binaries\python\versions\3.13.12\python.exe -m uvicorn src.api.main:app --host 0.0.0.0 --port 8000` | 8000 | AUTO_START |
+| OPCUAScheduler | `C:\Users\Administrator\.workbuddy\binaries\python\versions\3.13.12\python.exe reporter/scheduler.py` | — | AUTO_START |
 
 ### NSSM Recovery 策略
 
@@ -106,7 +106,7 @@
 
 | 功能 | 说明 |
 |------|------|
-| 实时看板 | 0.5秒防重叠轮询，30 卡片（FIT 绿色 kg/h + ERR 状态，FIQ 橙色 kg） |
+| 实时看板 | 0.5秒防重叠轮询，50 卡片（FIT 绿色 kg/h + ERR，FIQ 橙色 kg，IIAS 蓝色 A）+ 登录鉴权 |
 | FIT/FIQ ERR 状态 | Quality=Good 且 ERR=0 → 绿色 Good，否则红色 Bad |
 | 历史查询 | WPS 风格下拉选择器（分组 FIT/FIQ/ERR、搜索过滤、全选/清空/选中搜索结果） |
 | Excel 导出 | 表头备注单位，数据格纯数值。取离桶起始时间最近的值 |
@@ -116,12 +116,12 @@
 | 卡片弹窗趋势图 | 单击卡片 → 实时图(0.5s更新, 200点滑动窗口) + 历史图(时间范围筛选, 全量原始数据) |
 | 弹窗 NaN 缺口 | value=null 时 push NaN，Chart.js 自动断线可视化 |
 | 弹窗 Excel 导出 | 导出弹窗中筛选时间范围的历史数据（非实时 buffer），CSV BOM UTF-8，文件名含时间范围 |
-| 版本 | **`dashboard.html` = V1.1 正式版**（2026-06-02 10:18 发布） |
-| 测试版4 | `dashboard_test4.html`（2026-06-05，新增 IIAS 搅拌电机电流卡片） |
+| 版本 | **`dashboard.html` = V1.2 正式版**（2026-06-05 发布，含 IIAS + 登录鉴权） |
+| 测试版4 | `dashboard_test4.html`（2026-06-05，IIAS + 登录鉴权 admin/〔旧内置账号名〕） |
 | 测试版5 | `dashboard_test5.html`（V2算法: CUSUM+EWMA+峭度, 自适应基线，2026-06-05） |
 | 归档 | `dashboard_test.html`（v1）、`dashboard_test2.html`（v2）、`dashboard_test3.html`（v3） |
 | 电机健康度 API | `GET /api/v1/motor-health/{node_name}` — 5维度健康指标 + 30天趋势 + 预警建议 |
-| 同步路径 | Bridge 修改后需同步到 `~/.node-red/dashboard.html`（Node-RED 独立副本） |
+| 同步路径 | Bridge 修改后需同步到 `~/.node-red/dashboard.html`（Node-RED 独立副本）；每次 dashboard.html 改动后必须同步 |
 
 ### SQLite 历史库
 
@@ -211,6 +211,28 @@
 | 26 | 改轮询间隔需同步更新弹窗标签 | 标签硬编码"每3秒"，改间隔后忘记更新 | **轮询间隔改完后检查所有含"秒"的 UI 文字**（实时趋势标签、注释等） |
 | 27 | OPC UA 推送到达后缓存更新延迟 2s | _SubHandler 只写 buffer，_value_cache 在 _flush_buffer 才更新 | **缓存和 SQLite 落库解耦**：推送回调里立即更新 _value_cache，SQLite 仍批量写。asyncio 单线程安全 | ✅ 2026-06-02 15:59 用户实测验证通过，"确实灵敏多了" |
 
+
+### 2026-06-05 登录鉴权 + IIAS 教训
+
+| # | 问题 | 根因 | 教训 |
+|---|------|------|------|
+| 28 | 前端 JS 兼容性：`const`+箭头函数导致登录按钮无响应 | 某些浏览器/环境不支持 ES6 语法 | **`<script>` 块内避免 `const` + `()=>{}`，改用 `var` + `function(){}`** |
+| 29 | 合并测试版功能时遗漏 IIAS | 自行判断"测试版功能不合并到正式版" | **合并功能时必须逐项确认，不能自行判断"不需要"** |
+| 30 | 盲目修改代码导致登录功能损坏 | 未理解影响范围就动手 | **修改代码前先理解影响范围，不要"添油加醋"** |
+| 31 | 端口号记错（8000 vs 1880） | 混淆 API 端口和 Node-RED 端口 | **端口 8000（API），1880（Node-RED），不能搞混** |
+| 32 | 记忆文件路径错误（写到 workspace 根目录） | 未遵守项目记忆规则 | **记忆文件必须写在项目内 `OPC-UA-Bridge/.workbuddy/memory/`** |
+| 33 | `history_retention_days` 默认值 7（应为 365） | 写错默认值 | **重要配置（365天）要记录到记忆文件并验证** |
+| 34 | 后台启动立即检测 health 返回 000 | `&` 后台启动后进程还没初始化完 | **后台启动服务至少等 3-4s 再检测 health** |
+
+### 2026-06-10 API 重启教训
+
+| # | 问题 | 根因 | 教训 |
+|---|------|------|------|
+| 35 | `ModuleNotFoundError: No module named 'src'` | 在 `OPC-UA-Bridge/` 运行，而非 `opcua_api_bridge/` | **API 启动目录必须是 `opcua_api_bridge/`（含 `src/` 的目录）** |
+| 36 | `PYTHONPATH` 方式启动不生效 | uvicorn 不会继承 shell 的环境变量 | **直接在 `opcua_api_bridge/` 目录下运行，不用 PYTHONPATH** |
+
+
+
 ### 2026-06-01 Dashboard 测试版教训
 | # | 问题 | 根因 | 教训 |
 |---|------|------|------|
@@ -287,3 +309,5 @@ _后续增量记录在 `memory/YYYY-MM-DD.md`，长期经验沉淀在本文件�
 - **L3 后端缓存**: 模块级 `_mh_cache`, 停机 → `result = {...}` 赋值变量 → 写缓存 → `return result` (注意不能 `return {...}` 直接返回, 否则缓存写入成死代码)
 - **重启检测**: `live_current > stopped_thr × 3` → 自动清缓存
 - **关键教训**: 不要仅保护 score, detail 字段 (ewma_shift_sigmas, kurtosis_delta) 也需要冻结; 前端实时批量读比 API 单次 OPC UA 读更可靠
+
+
