@@ -407,55 +407,77 @@ def _sleep_until_next_tick(interval_min: int = 1):
         time.sleep(min(1.0, max(0.0, end_time - time.time())))
 
 
-# ── 单实例互斥（防止多进程抢写同一张报表）──────────
+# ── 单实例互斥（防止多个调度器抢写同一张报表）──────────
 
-_INSTANCE_TAG = "scheduler_v3"
+_INSTANCE_FH = None  # 必须全程持有句柄，否则被 GC 关闭后锁即失效
 
 
-def _other_scheduler_pids() -> list[int]:
-    """枚举正在运行的其它调度器进程 PID（调用失败时返回空列表，不阻止主流程）"""
+def _acquire_file_lock(lock_path: Path) -> bool:
+    """
+    用 Windows 文件独占锁保证同一时刻只有一个调度器在写报表。
+
+    为什么不用「枚举进程、PID 最小者当领导」：本机 python 服务是两层结构 ——
+    venv 启动器（D:\\opcua_venv\\Scripts\\python.exe，1 线程 3MB，不跑业务代码）
+    拉起真正的解释器子进程，两者命令行完全相同。按 PID 比较会把真正干活的
+    子进程判成「重复实例」而让它停摆，报表直接停更。
+    文件锁只挡真正重复启动的第二个调度器，不受这层启动器影响。
+
+    进程崩溃或被杀时锁由系统自动释放，不会留下死锁。
+    """
+    global _INSTANCE_FH
     try:
-        import subprocess
-        ps = ("Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
-              "Where-Object { $_.CommandLine -like '*scheduler_v3*' } | "
-              "Select-Object -ExpandProperty ProcessId")
-        out = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-            capture_output=True, text=True, timeout=20)
-        return [int(x) for x in out.stdout.split() if x.strip().isdigit()]
-    except Exception as e:
-        logger.warning(f"进程枚举失败（按无其它实例处理）: {e}")
-        return []
-
-
-def _i_am_leader() -> bool:
-    """
-    本机存在「孪生进程」现象：拉起一个 python 服务进程时，会伴随一个同命令行的
-    子进程，两者都会跑进主循环写同一张报表 —— 一个在 save（文件正在重写）期间
-    另一个去 load，就会读到半截文件判成损坏，这是报表反复出错的主因。
-
-    约定：PID 最小（最早启动）的实例负责写报表，其余转入热备待命。
-    """
-    others = [p for p in _other_scheduler_pids() if p != os.getpid()]
-    if not others:
+        import msvcrt
+    except ImportError:
+        logger.warning("非 Windows 环境，跳过单实例锁")
         return True
-    return min(others) > os.getpid()
+    try:
+        fh = open(str(lock_path), "a+b")
+    except PermissionError:
+        # Windows 上被别的实例独占时，open 这一步就会被拒
+        return False
+    except Exception as e:
+        logger.warning(f"单实例锁不可用（{e}），继续启动")
+        return True
+    try:
+        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        fh.close()
+        return False
+    except Exception as e:
+        logger.warning(f"单实例锁不可用（{e}），继续启动")
+        fh.close()
+        return True
+    # 关键：必须先把手柄交给全局，再写 PID。
+    # 反过来的话，写 PID 一旦抛异常（实测会 PermissionError），
+    # 句柄只是局部变量、函数返回即被 GC，锁当场失效 —— 两个进程会同时抢到锁。
+    _INSTANCE_FH = fh
+    try:
+        fh.seek(0)
+        fh.truncate()
+        fh.write(str(os.getpid()).encode())
+        fh.flush()
+    except Exception:
+        # 写 PID 只是留痕，失败不影响互斥（锁此时已经拿到）
+        pass
+    return True
 
 
-def _wait_until_leader() -> bool:
+def _wait_for_lock(lock_path: Path) -> bool:
     """
-    不是 leader 就待命等待；返回 False 表示已收到停止信号、应退出。
+    已有实例在写报表时转入待命，直到拿到锁或收到停止信号。
 
-    不能在这里直接 sys.exit：NSSM 一旦发现有进程退出就会判定服务失败，
+    注意：这里不能 sys.exit —— NSSM 一旦发现进程退出会判定服务失败，
     并把整个进程树（含正在写报表的那个）一起杀掉。
     """
-    logger.warning(f"已有调度器实例在写报表，本进程（PID {os.getpid()}）转入热备待命")
-    while _running and not _i_am_leader():
+    logger.warning(
+        f"已有调度器实例在写报表（锁 {lock_path.name}），"
+        f"本进程（PID {os.getpid()}）转入待命")
+    while _running:
+        if _acquire_file_lock(lock_path):
+            logger.warning("前任实例已释放，本进程接管报表写入")
+            return True
         time.sleep(30)
-    if not _running:
-        return False
-    logger.warning("前任实例已退出，本进程接管报表写入")
-    return True
+    return False
 
 
 def main():
@@ -478,10 +500,11 @@ def main():
     output_dir = Path(args.outdir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # 等孪生进程都出现后再判定领导权，避免双方在同一瞬间互相看不见
-    time.sleep(3)
-    if not _i_am_leader() and not _wait_until_leader():
-        return
+    # 同一时刻只允许一个调度器写报表（防止手动重复启动时两个进程抢写）
+    lock_path = output_dir / ".scheduler.lock"
+    if not _acquire_file_lock(lock_path):
+        if not _wait_for_lock(lock_path):
+            return
 
     output_file = monthly_output_path(output_dir)
 
@@ -519,11 +542,6 @@ def main():
     prev_file = None
 
     while _running:
-        # 每轮写前复一次：确保同一时刻只有一个实例在写，杜绝重复行
-        if not _i_am_leader():
-            if not _wait_until_leader():
-                break
-
         output_file = monthly_output_path(output_dir)
 
         # ── 跨月保护：先把上一份月度报表的尾巴补齐到上月 23:59 ──
