@@ -34,3 +34,7 @@ reporter/*.xlsx
 
 # ===== 报告文件（不推送 Git）=====
 opcua_api_bridge/reports/
+
+# ===== 报表运行产物（不推送 Git）=====
+# 分钟报表本体、meta 指纹、归档/损坏备份、月报表均由程序实时生成
+opcua_api_bridge/reporter/output/

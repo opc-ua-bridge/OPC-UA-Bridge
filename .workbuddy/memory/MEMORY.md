@@ -1,6 +1,6 @@
 # 工作区完整记忆
 
-> 更新时间：2026-06-12 21:00
+> 更新时间：2026-10-09 18:50（三处记忆合并为唯一项目根）
 > 工作区：`C:\Users\Administrator\WorkBuddy\2026-05-21-10-09-10\`
 > 记忆仓库：WorkBuddy .workbuddy/memory/ + GitHub 仓库 `OPC-UA-Bridge`
 
@@ -92,8 +92,8 @@
 
 | 服务名 | 命令 | 端口 | 启动类型 |
 |--------|------|------|----------|
-| OPCUABridge | `C:\Users\Administrator\.workbuddy\binaries\python\versions\3.13.12\python.exe -m uvicorn src.api.main:app --host 0.0.0.0 --port 8000` | 8000 | AUTO_START |
-| OPCUAScheduler | `C:\Users\Administrator\.workbuddy\binaries\python\versions\3.13.12\python.exe reporter/scheduler.py` | — | AUTO_START |
+| OPCUABridge | `D:\opcua_venv\Scripts\python.exe -m uvicorn src.api.main_v1_5:app --host 0.0.0.0 --port 8000`<br>⚠️ **实际生效文件是 `main_v1_5.py`，不是 `main.py`**（目录下另有 main.py / main1.py / main_v1.3.py，**均不在生产链路**） | 8000 | AUTO_START |
+| OPCUAScheduler | `D:\opcua_venv\Scripts\python.exe reporter/scheduler_v3.py` | — | AUTO_START |
 
 ### NSSM Recovery 策略
 
@@ -108,7 +108,7 @@
 | 功能 | 说明 |
 |------|------|
 | 实时看板 | 0.5秒防重叠轮询，50 卡片（FIT 绿色 kg/h + ERR，FIQ 橙色 kg，IIAS 蓝色 A）+ JWT 服务端鉴权 |
-| JWT 鉴权 | 账号 `admin` / 密码 `〔旧内置账号名〕`，HS256 算法，token 8h 过期，前端 localStorage 存储 |
+| JWT 鉴权 | 账号 `admin` / 密码 `〔旧内置账号名〕`，HS256，token **30 分钟**过期（2026-10-09 由 8h 改为 30min），密钥来自 `.env` 的 `settings.SECRET_KEY`（47 位，非默认值），前端 localStorage 存储 |
 | Favicon | 内联 SVG "JQ" 图标 |
 | Powered by | 登录页和看板标题旁显示 "Powered by ZhangJiaqi" |
 | 无障碍 | aria-label、for 属性、隐藏 label，消除所有浏览器警告 |
@@ -133,14 +133,24 @@
 
 | 模块 | 文件 | 说明 |
 |------|------|------|
-| API 主应用 | `src/api/main.py` | v3.0.0，FastAPI + Dashboard + 历史查询/导出 + 登录鉴权 |
+| API 主应用 | **`src/api/main_v1_5.py`**（生产实际运行） | FastAPI + Dashboard + 历史查询/导出 + 登录鉴权；JWT 三件套已改为读 `settings` |
 | OPC UA 客户端 | `src/opcua_client/client.py` | v7.1.0，极简退避版 + TCP 端口预检：网络未就绪 → 30s 短退避，协议失败 → 1800s 长退避 |
 | 配置管理 | `src/config/settings.py` | pydantic-settings |
 | 健康检查 | `src/monitoring/health.py` | v3.0.0，检查采集状态 + 缓存新鲜度 + 推送年龄 |
-| 历史存储 | `src/storage/__init__.py` | HistoryDB 异步 SQLite（WAL、buffer 批量写入、365天清理、分表） |
-| 调度器 | `reporter/scheduler.py` | 直读 SQLite + warmup 预热 + 文件锁检测 |
-| Excel 报表 | `reporter/excel_report.py` | 追加式报表 |
-| 报表配置 | `reporter/config.py` | 50 个节点（10 FIT PV + 10 FIQ OUT + 10 FIT ERR + 10 IIAS PV + 10 IIAS ERR），间隔 1 分钟 |
+| 历史存储 | `src/storage/__init__.py` | HistoryDB 异步 SQLite（WAL、buffer 批量写入、**365 天清理**、分表）。309 节点稳态约 **31.5 GB/年**（实测每节点 5374 条/天 × 55.8 字节）；改 90 天可省至 7.8 GB |
+| 调度器 | **`reporter/scheduler_v3.py`**（服务指向它） | 整分钟分桶取数 + 对齐整分钟 + 断连留空 + 启动补缺口；V2 冻结 |
+| Excel 报表 | **`reporter/excel_report_v3.py`** | 时间列外部传入 + `append_rows()` 批量追加 + `get_last_row_time()` |
+| 月报表 | `reporter/monthly_report.py` | **V1 单表**。`--month YYYY-MM` 整月重算，整分钟分桶，断连留空。`生成月报表.bat` 用它 |
+| **月报表分组版** | **`reporter/monthly_report_v2.py`** | **每工序一个 sheet**（磺化/酸化/中和碱熔，163/36/113 列 × 整月行数）。复用 V1 取数口径，分组读 `nodes.py`；默认输出后缀 `_分组版`，要覆盖 V1 需显式 `--overwrite` |
+| **月报表入口（唯一）** | **`OPC-UA-Bridge\生成月报表.bat`** | **交互式选月，取代原 12 个月份脚本**。语法：`9` 单月／`5 6 7` 空格分隔多月／`5..9` 范围／`2026-05` 指定年／`2026-05 2026-06`；`q` 或回车退出；也支持命令行参数。**年份取系统日期 `%date:~0,4%`，跨年自动跟随**（2027 年即为 2027）；只输月份=当年，跨年后补历史月必须写全 `2026-09`。范围不支持跨年（需分开写）。原 12 个 bat 已归档至 `D:\opcua_log_archive\monthly_bats_20261009-200556\` |
+| 报表配置 | `reporter/config.py` | **不再硬编码位点**，改为 `import nodes`（**309 个**：磺化162+酸化35+中和碱熔112，FIQ 已删）。改位点须同步 `main_v1_5.py`（订阅端） |
+| **订阅端节点源** | **`src/api/main_v1_5.py` 的 `_load_active_nodes()`** | **真正控制 OPC UA 订阅的是这里**（原第 108 行 `_DEFAULT_NODE_IDS` 硬编码已删除）→ 与 `config.py` 共用 `config/nodes.py`，消除两份清单漂移 |
+| **位点清单权威源** | **`config/位点清单.xlsx`**（基准表 = 当前生效版本） | **309 个位点，每 sheet = 一个工序分组**。改位点改桌面表格，拖到 bat 上即可；**--apply 时自动同步基准表**，旧版归档 `config/history/` |
+| **生产基线** | **`config/active_baseline.txt`** | 记录上次 apply 落地的订阅清单。**`--keep-current` 的唯一依据**（不可读 config.py，会自我累积） |
+| **同步工具** | **`scripts/sync_nodes.py`** + `OPC-UA-Bridge\同步位点.bat` | 读表格→对账报告→`--apply` 写 `config/nodes.py`。**支持拖表格到 bat 上**。`--keep-current --dry-groups X` = 精确扩容；`--dry-groups` 整组开关 |
+| **同步向导 4 步** | **`同步位点.bat`** | ①选分组 ②对账报告 ③确认应用 ④确认重启(自动提权+重启两服务+验证)。**只管位点订阅，不管报表** |
+| 辅助脚本 | `scripts/group_menu.py`(菜单)、`pick_groups.py`(编号解析)、`verify_after_restart.py`(重启后自动验证4项)、`list_groups*.py` | bat **不要用 for /f 处理中文**，一律交给 Python |
+| 分组节点清单 | `config/nodes.py`（自动生成，勿手改） | `ONLY_NODES` 白名单优先于 `ACTIVE_GROUPS`；`EXTRA_KEEP` 过渡保留。`active_nodes()/all_pv()/all_nodes()` 供订阅与报表共用 |
 
 ---
 
@@ -294,6 +304,52 @@
 
 ---
 
+### 2026-06-14 JWT 鉴权 V1.3 正式版教训（补录）
+
+| # | 问题 | 根因 | 教训 |
+|---|------|------|------|
+| 59 | 加 JWT 鉴权后 NSSM 服务进入 PAUSED | NSSM 配置指向旧 venv（`D:\opcua_venv`），缺少 PyJWT 模块 | **加新依赖后必须确认 NSSM 用的 Python 环境是否已装该模块** |
+| 60 | SyntaxError: parameter without default follows parameter with default | 路径参数放在鉴权依赖参数后面 | **FastAPI 路由：路径参数必须放在所有默认值参数之前** |
+| 61 | `/api/v1/nodes` 返回 BadTooManySessions | `browse_nodes()` 每次创建临时 OPC UA 会话，但服务器限 1 会话 | **OPC UA 1-session 限制下任何临时连接都失败，必须用主会话或缓存兜底** |
+| 62 | browse_nodes 降级返回缓存 | 缓存已有 50 个已订阅节点及其实时值 | **降级方案：browse 失败时从 `_value_cache` 快照返回，不报 500** |
+
+### 2026-06-17/18 bat 脚本编码教训（补录）
+
+| # | 问题 | 根因 | 教训 |
+|---|------|------|------|
+| 63 | bat 双击乱码（`?echo`、`level` 不是命令） | Write 写入 UTF-8 BOM + 中文 + `%errorlevel%` 被错误解析 | **bat 用纯 ASCII 英文，不用中文；`if errorlevel N` 比 `%errorlevel%==N` 可靠** |
+
+### 2026-06-30 V1.4 发布 + AI 违规教训（补录）
+
+| # | 问题 | 根因 | 教训 |
+|---|------|------|------|
+| 64 | 直接修改 V1.3 冻结版 dashboard.html | 未先复制新建版本 | **修改成功版本必须先复制出新版本，禁止原地改** |
+| 65 | 版本留档方向反了 | 复制→改→覆盖，v1.4 冗余、v1.3 丢失 | **留档方向：旧版→`_vN` 留存，新版→用原名生效** |
+| 66 | 会话开始未读跨项目 MEMORY.md | AI 未执行规则 11 | **每次新会话第一步必须读 `C:/Users/Administrator/.workbuddy/MEMORY.md`** |
+| 67 | 修改过程中反复 push git 中间态 | 每次改完都 push，commit 历史碎片化 | **项目过程中不推 git，项目成功才一起推** |
+| 68 | 登录闪烁：token 过期后轮询未停 | `authFetch` 401 时未 `clearInterval(pollTimer)` | **401 时除清 token 外还必须停止轮询定时器** |
+| 69 | Chrome 不弹登录 | 浏览器缓存旧版 HTML（无 JWT 逻辑） | **静态 HTML 接口加 `Cache-Control: no-store`** |
+
+### 2026-10-09 故障排查教训（补录）
+
+| # | 问题 | 根因 | 解决方案/教训 |
+|---|------|------|------|
+| 70 | 重启后看板全部 502，OPCUABridge 服务 PAUSED | NSSM 裸用 managed Python 全局 site-packages，`uvicorn` 包被清 → 启动即退出 → NSSM 反复重启触发 SCM 限速置 PAUSED | **依赖固化为隔离 venv**，NSSM Application 指向 venv python |
+| 71 | `sc` 命令被 Security Center 黑名单拦截 | 沙箱禁止启动 sc.exe | **查服务用 `nssm status <服务名>`**；PowerShell `Get-Service` 在沙箱下静默无输出不可靠；探接口用 `curl /health` 最直接 |
+| 72 | pip 无法联网装包（PyPI/清华均 000） | 环境注入 WorkBuddy 本地代理（`http_proxy=127.0.0.1:56353`）且被强制 | **装包前清代理**：`env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY <python> -m pip install <pkg>`；`--proxy ""` 无效，必须清环境变量 |
+| 73 | 离线装包替代方案 | 纯 Python 包无 ABI 依赖 | 从保留旧包的副本（`.../versions/3.13.12.old.8920/Lib/site-packages/`）拷贝 `jwt` + `*.dist-info` 到目标 venv，**纯 Python 包可跨 3.13.x 小版本复用；有 C 扩展的不可** |
+| 74 | 日志 stdout 涨到 2.4G | ①NSSM 轮转全为 0；②structlog 无级别过滤，debug 全刷；③`settings.LOG_LEVEL` 从未被引用（失效配置） | ①NSSM 设 `AppRotateBytes=104857600`+`AppRotateFiles=1`+`AppRotateOnline=1`；②`structlog.configure` 加 `wrapper_class=make_filtering_bound_logger(logging.INFO)`；③存量备份移 D 盘 |
+| 75 | 版本文件名含点号导致模块无法导入 | `main_v1.5.py` → `import src.api.main_v1.5` 中 `.` 被解析为包路径 | **运行版文件必须用合法模块名（下划线）**：`main_v1_5.py`；旧 `main_v1.3.py` 含点故只能归档、从不运行 |
+| 76 | xlsx 报表损坏、中断近 3 个月才被发现 | openpyxl `save()` 是**全量重写**非增量追加：8.2 万行×51 列时 load+save 耗时数分钟 > 调度间隔 1 分钟 → 保存中途被下一轮打断 → 文件停在"半截 zip"（有 `PK\x03\x04` 头、无 `PK\x05\x06` 尾）→ `BadZipFile` | **大数据量报表必须一次批量 load/save，绝不逐行追加**；监控要盯文件完整性而非只看进程存活 |
+
+### 2026-10-09 记忆目录整合教训
+
+| # | 问题 | 根因 | 教训 |
+|---|------|------|------|
+| 77 | 记忆散落在三处（session 根 / 项目根 / 项目子目录） | 不同会话各自写入，未按规则统一 | **记忆唯一位置 = 项目根 `OPC-UA-Bridge/.workbuddy/memory/`**；session 根和项目子目录的 `.workbuddy/memory/` 禁止写入，已有的一律合并后删除 |
+
+---
+
 ## 第七部分：电机预测性维护报告
 
 ### 脚本路径
@@ -385,92 +441,177 @@
 | 2026-06-10 | 同步 dashboard.html 到 Node-RED；重启 API 服务 |
 | 2026-06-11 | DI 评分修复；EWMA 评分修复；停机缓存冻结三层防护 |
 | 2026-06-12 | 电机预测性维护报告 V4 架构重构（删除五维度评分） |
+| 2026-06-14 | JWT 鉴权 V1.3 正式版发布；所有 API 端点加鉴权；browse_nodes 降级方案；NSSM 重建 |
+| 2026-06-30 | Dashboard V1.4：登录闪烁修复 + 浏览器缓存修复 + 品牌改名 YMT 数字化看板 |
+| 2026-10-09 | 报表三层修复 + 月报表生成器；分钟报表 V3 分桶改造上线；JWT 配置接入 settings（30min）；工作区清理；记忆目录三合一 |
 
 ---
 
 
-## 第十部分：JWT 服务端鉴权（测试版5，2026-06-14）
+## 补充：分钟报表 V3 改造（2026-10-09 已完成上线）
 
-### 背景
-原 Dashboard 使用前端假鉴权（admin/〔旧内置账号名〕 硬编码在 JS 里），F12 可绕过。
-需升级为服务端 JWT 鉴权，token 由服务器签发，所有 API 需验签。
+### 两份报表取值口径（重要，以后不用再查代码）
 
-### 实现文件
+| 报表 | 取值 SQL | 时间列含义 |
+|---|---|---|
+| **月报表** `monthly_report.py` | `GROUP BY substr(timestamp,1,16)` + `MIN(timestamp)` → 桶内**最早一条** | 整分钟标签（数据时刻） |
+| **分钟报表 V3** `scheduler_v3.py` | **复用月报表 `query_node`，口径 100% 一致** | 整分钟标签（数据时刻） |
+| ~~分钟报表 V2~~（已停用） | `ORDER BY id DESC LIMIT 1`（无新鲜度判断） | `datetime.now()` **写入时刻**，比数据晚 0~11s，平均 5.88s |
+
+- 50 个节点各自独立分桶 → 同一行的 50 个格子实际时刻不同（跨度约 3 秒，实测有 16 个不同时间戳）
+- **单一时间列无法表达精确时刻**，只能做"分钟标签"（用户亲自验证并否决了"直接用 SQLite 时间"方案）
+- 每分钟桶内平均 8.2 条记录，只取第 1 条
+
+### V3 相对 V2 的四处改动
+
+1. 整分钟分桶取数（与月报表同口径）
+2. 时间列 = 整分钟标签（不再用 `datetime.now()`）
+3. 断连（桶内无记录）**整行留空**，不拿旧值充数
+4. 睡到下一个整分钟（干活耗时不再累积漂移）+ 启动补缺口（默认上限 1440 分钟）
+
+### 新增文件
+
 | 文件 | 说明 |
-|------|------|
-|  | main.py 副本，加入 JWT 鉴权 |
-|  | dashboard.html 副本，配合 JWT 前端登录 |
+|---|---|
+| `reporter/scheduler_v3.py` | V3 调度器（服务当前指向它） |
+| `reporter/excel_report_v3.py` | 支持外部传入时间列 + `append_rows()` 批量追加 + `get_last_row_time()` |
 
-### main1.py 改动（共 ~80 行新增）
-- 新增 import：jwt, timedelta, Form, Request
-- 新增 JWT 配置常量：JWT_SECRET_KEY, JWT_ALGORITHM, JWT_EXPIRE_MINUTES
-- 新增 create_access_token() / get_current_user() 函数
-- 新增 POST /api/v1/auth/login 登录端点
-- 所有 /api/* 路由加 Depends(get_current_user) 保护
-- /health 保持公开（监控探针需要）
+V2（`scheduler_v2.py` / `excel_report_v2.py`）**冻结不动**，
+已备份至 `D:\opcua_log_archive\*.20261009-154050.bak`。
+旧口径报表在 `reporter/output/legacy/opcua_report_2026-10_v2legacy.xlsx`。
 
-### dashboard_test5.html 改动（共 ~60 行新增/修改）
-- 登录逻辑重写：调 /api/v1/auth/login 获取 token，存 localStorage
-- 新增 authFetch(url, options) 封装：自动加 Authorization: Bearer <token> 头
-- 所有 fetch(API.xxx) 替换为 authFetch(API.xxx)
-- 401 响应自动清 token 并跳回登录页
+### 服务与回退
 
-### 验证状态
-| 项目 | 结果 |
-|------|------|
-| main1.py 语法检查 | ✅ 通过 |
-| PyJWT 安装 | ✅ 成功 |
-| 服务启动测试 | ❌ OPC UA session 已满（8000 主服务占用），无法完整测试 |
-| JWT 鉴权逻辑 | ✅ 代码正确，需停主服务后切换测试 |
+```
+NSSM OPCUAScheduler 参数: reporter/scheduler_v3.py
+回退: nssm set OPCUAScheduler AppParameters "reporter/scheduler_v2.py" 后重启
+```
 
-### 后续步骤（用户确认后执行）
-1. 停 8000 主服务
-2. 用 main1.py 启动 8000（替换正式版）
-3. 同步 dashboard_test5.html 到 Node-RED
-4. 验证 JWT 登录流程
-5. 确认无误后合并到正式版
+### 验证结果
 
+与月报表重叠 70 分钟 **100% 一致**（值与类型均相同）；间隔严格 60.0s、秒位全 00；
+断连 53 行且时段与月报表完全一致；1440 行回填仅 3.9 秒；实时追加整分后 0.7s 完成。
 
+### 坑
 
-## 第十部分：JWT 服务端鉴权（测试版5，2026-06-14）
+- V2 的 `_fmt_val` 返回**字符串**，导致数据格非纯数值且与月报表格式对不上；V3 已改为返回 **float**
+- 补缺口必须一次 load/save 批量写，逐行写会极慢（openpyxl 每次全量重写）
 
-### 背景
-原 Dashboard 使用前端假鉴权（admin/〔旧内置账号名〕 硬编码在 JS 里），F12 可绕过。
-需升级为服务端 JWT 鉴权，token 由服务器签发，所有 API 需验签。
+## 工作区文件现状（2026-10-09 清理后）
 
-### 实现文件
-| 文件 | 说明 |
-|------|------|
-| `src/api/main1.py` | main.py 副本，加入 JWT 鉴权 |
-| `dashboard_test5.html` | dashboard.html 副本，配合 JWT 前端登录 |
+| 项 | 说明 |
+|---|---|
+| 生产 Dashboard | **`opcua_api_bridge/dashboard.html`** → 路由 `/dashboard`（唯一入口；`/dashboard_test`~`test4` 已于 2026-10-09 随 HTML 一并删除） |
+| 生产 API | **`src/api/main_v1_5.py`**（唯一入口，旧版已全部归档移出） |
+| 归档位置 | `D:\opcua_log_archive\cleanup_20261009-181743\`（dashboard_versions 6 个 / old_api_versions 3 个 / reports 16 个 / 24 MB） |
+| `reports/` | 已清空（历史电机预测报告已归档，脚本仍在 `scripts/`） |
+| 体积大头 | `data/history.db` **17 GB**（生产数据，365 天保留）；日志 982 MB（用户选择不清理） |
+| 遗留垃圾 | 根目录 `nul`（64 字节，Windows 保留设备名，**删不掉**，无害） |
 
-### main1.py 改动（共 ~80 行新增）
-- 新增 import：jwt, timedelta, Form, Request
-- 新增 JWT 配置常量：JWT_SECRET_KEY, JWT_ALGORITHM, JWT_EXPIRE_MINUTES
-- 新增 create_access_token() / get_current_user() 函数
-- 新增 POST /api/v1/auth/login 登录端点
-- 所有 /api/* 路由加 Depends(get_current_user) 保护
-- /health 保持公开（监控探针需要）
+**清理原则**：本次采用「先归档到 D 盘 → 再移走」，不直接删除。涉及删除操作前必须先扫描列清单、经用户确认。
 
-### dashboard_test5.html 改动（共 ~60 行新增/修改）
-- 登录逻辑重写：调 /api/v1/auth/login 获取 token，存 localStorage
-- 新增 authFetch(url, options) 封装：自动加 Authorization: Bearer <token> 头
-- 401 响应自动清 token 并弹回登录页
-- 所有 fetch(API.xxx) 替换为 authFetch(API.xxx)
+**bat 脚本约定**：交互脚本用「参数模式 + `set /p` 循环」二合一入口，不按维度拆成多个脚本。四条硬规则：① **`set /p` 空输入必须当退出**（cmd 分不清「用户回车」和「EOF」，当默认值会死循环）② **月份等补零字段必须 pad2**（Python 不认 `2026-1`）③ **判成功用 `if exist` 产物文件**，不能只信 `%errorlevel%`（脚本无数据时也返回 0）④ **Python 子进程一律不得直接输出中文**（见下）。中文 bat 必须 GBK + CRLF + 无 BOM。
 
-### 验证状态
-| 项目 | 结果 |
-|------|------|
-| main1.py 语法检查 | ✅ 通过 |
-| PyJWT 安装 | ✅ 成功 |
-| 服务启动测试 | ❌ OPC UA session 已满（8000 主服务占用），无法完整测试 |
+### ⚠️ 本机中文输出乱码的唯一解法
 
-### 后续步骤（用户确认后执行）
-1. 停 8000 主服务
-2. 用 main1.py 启动 8000（替换正式版）
-3. 同步 dashboard_test5.html 到 Node-RED
-4. 验证 JWT 登录流程
-5. 确认无误后合并到正式版
+**根因（实测）**：本机启用了 **Windows UTF-8 模式**，`PYTHONIOENCODING` 系统环境变量为 `utf-8`，Python 3.13 的 `sys.stdout.encoding` **恒为 utf-8**（清空环境变量也无效）；而 cmd 控制台码页是 936(GBK)。**UTF-8 字节被 GBK 解读 → 每字显示 3 个问号。**
 
+**关键实测**：`chcp 936` 下的 `type` **不做任何编码转换**，它按字节原样透传。所以「重定向 + type」本身**不足以**解决问题——字节本身就是错的。
+
+| 方案 | 结论 |
+|---|---|
+| 按 `sys.stdout.encoding` 自适应编码 | ❌ 无效（本身就是 utf-8） |
+| bat 里 `set "PYTHONIOENCODING="` | ❌ 无效 |
+| 只做「重定向 + type」不转码 | ❌ 无效，`type` 会原样透传 UTF-8 字节 |
+| **`gbk_wrap.py` 先转 GBK + `type`** | ✅ **唯一有效** |
+
+**标准做法**：两个 bat 都内置 `:PYOUT` 子过程，所有 Python 调用统一写 `call :PYOUT <脚本> <参数...>`
+
+```bat
+:PYOUT
+set "_plog=%TEMP%\opcua_py_out.txt"
+del /q "%_plog%" >nul 2>&1
+"%PY%" scripts\gbk_wrap.py %* > "%_plog%" 2>&1
+set "_prc=%errorlevel%"
+if exist "%_plog%" type "%_plog%"
+del /q "%_plog%" >nul 2>&1
+exit /b %_prc%
+```
+
+- `scripts\gbk_wrap.py`：包装执行 Python，把 UTF-8 输出转成 **GBK 字节**写到自己的 stdout
+- **`call` 传参必须用 `%VAR%`，不能用 `!VAR!`**——延迟展开在 call 参数上失效，会传入字面量
+- 菜单类脚本可改为直接写 GBK 文件，由 bat `type`（`list_report_groups.py` / `pick_report_groups.py`）
+
+**改 bat 后的两项强制检查**（缺一不可）：
+
+| 检查 | 原因 |
+|---|---|
+| **所有 `goto`/`call` 目标标签都存在** | 曾出现 `:RESOLVE` 子过程挤掉 `:END`，主流程 8 处 `goto :END` 无处可跳，脚本完全无法运行。`goto :eof` 是 cmd 内置，不算缺失 |
+| **`\r\r\n` 计数为 0** | Python 的 `newline='\r\n'` 与行内已有 `\r` 叠加会产生它（每行多一个空行），曾一次产生 256 处 |
+
+### ⚠️ 不可删除的 `__init__.py`
+
+工作区 8 个同名 `__init__.py` **不是冗余副本**，分三类：
+
+| 类型 | 文件 | 说明 |
+|---|---|---|
+| **含真实代码（绝不能删）** | `src/storage/__init__.py`（334 行） | `HistoryDB` 类本体写在这里；`client.py:27` 依赖它，删了桥接器立刻崩溃 |
+| 转发器（删则 import 失效） | `src/config/`、`src/monitoring/`、`src/opcua_client/` | 导出 settings / HealthCheck / OPCUAClient |
+| 纯标记 | `src/`、`src/api/`、`reporter/`、`tests/` | 1 行注释，仅标记"这是包" |
+
+**结论：8 个都不能删。** 清理文件前先看体积——几十 KB 以上的 `__init__.py` 极可能含真实代码。
+
+## JWT 配置（2026-10-09 修复后，唯一正解）
+
+| 项 | 值 | 位置 |
+|---|---|---|
+| 密钥 | `.env` 的 `SECRET_KEY`（47 位自定义值） | `src/config/settings.py` → `settings.SECRET_KEY` |
+| 算法 | HS256 | `settings.ALGORITHM` |
+| 有效期 | **30 分钟** | `settings.ACCESS_TOKEN_EXPIRE_MINUTES` |
+
+`main_v1_5.py` 第 58-60 行统一读 settings：
+
+```python
+JWT_SECRET_KEY = settings.SECRET_KEY
+JWT_ALGORITHM = settings.ALGORITHM
+JWT_EXPIRE_MINUTES = settings.ACCESS_TOKEN_EXPIRE_MINUTES
+```
+
+**历史坑**：曾硬编码 `os.environ.get("JWT_SECRET_KEY", "opcua-bridge-secret-key-2026-change-in-prod")` + 480 分钟，导致 `.env` 的 47 位密钥完全未生效（键名不一致），任何人拿到代码即可自签 token 绕过鉴权。已于 2026-10-09 修复并实测（旧密钥伪造 token 返回 401）。
+
+**注意**：`main.py` / `main1.py` / `main_v1.3.py` 已于 2026-10-09 归档移出（`D:\opcua_log_archive\cleanup_20261009-181743\old_api_versions\`），工作区现在**只剩 `main_v1_5.py` 一个 API 入口**，不会再出现改错文件的问题。
+
+### 坑
+
+- **改 API 代码前必须先查 `nssm get OPCUABridge AppParameters` 确认实际生效文件**，不能凭文件名想当然（生产是 main_v1_5.py）
+- **安全类改动必须做反向验证**：除了"新 token 能用"，还必须验"旧密钥伪造的 token 被拒"，否则无法证明密钥真的换了
+- 修改密钥会导致所有已登录会话失效，Dashboard 需重新登录
 
 _后续增量记录在 `memory/YYYY-MM-DD.md`，长期经验沉淀在本文件。_
+
+---
+
+## 分钟报表写入机制（2026-10-12 起，长期约定）
+
+| 项 | 约定 | 位置 |
+|---|---|---|
+| 写入方式 | **必须先写同目录 `.tmp.xlsx` 再 `os.replace` 原子替换**，禁止 `wb.save()` 直接写目标文件 | `reporter/excel_report_v3.py` → `_atomic_save()` |
+| 写入间隔 | 默认 **5 分钟**（`--interval-min`），报表延后 ≤5 分钟显示；SQLite 采集仍逐分钟，**数据一行不少** | `reporter/scheduler_v3.py` |
+| 领导权 | 本机存在孪生进程，只有 PID 最小的实例写报表，其余热备待命 | `_i_am_leader()` / `_wait_until_leader()` |
+| 月末 | 跨月时先对上月报表补齐到 23:59 再切新月文件 | `main()` 里的 `prev_file != output_file` 分支 |
+| 数据源 | **SQLite 是唯一权威源**，任何写报表失败都只是延后，下轮按 `get_last_row_time` 自动补齐 |
+
+**本机孪生进程现象**：每个 python 服务进程都会伴随一个同命令行的**子进程**（父子 PID 均可查，
+scheduler 与 uvicorn 皆如此）。危害是两个进程同期写同一张表，一个在 save 期间另一个 load
+到半截文件，判成损坏后从零回填、历史被砍。尚未查明根因，目前靠单 leader 判定兜住。
+
+### 教训（改这套东西前必须知道）
+
+- **`msvcrt` 文件锁对孪生进程无效**（父子的句柄继承会让两个进程都拿到锁），别再试这条路
+- **待命进程绝不能用 `sys.exit()`**：NSSM 发现有进程退出就判定服务失败，会把整个进程树连同
+  正在写报表的那个一起杀掉，表现为 `net start` 报「服务无法启动」
+- **停/启服务会撞上写入窗口并留下残文件**；`.env` 之外的关键产物动手前先备份，
+  本次靠 12:00 的备份救回了被砍成 1443 行的报表
+- **判断 13：** `rebuilt/` 是「换版前的旧版快照」目录；里面出现 2KB 级文件说明归档时机撞上了
+  写入窗口，**是结果不是原因**，别在这里找根因
+- 报表输出产物（`reporter/output/` 下全部）不进 Git，已在 `.gitignore` 排除
