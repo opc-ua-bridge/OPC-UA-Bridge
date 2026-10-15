@@ -29,6 +29,46 @@ DEFAULT_FLUSH_INTERVAL = 5  # 秒，buffer 满 N 秒后写入
 DEFAULT_FLUSH_SIZE = 100    # 条，buffer 满 N 条后写入
 
 
+def _merge_fault_events(transitions, first_fault_dt, last_fault_dt, merge_seconds: int):
+    """把 ERR 跳变序列归并为故障事件列表 [(起始, 结束), ...]。
+
+    transitions：窗口内值跳变点（timestamp, value），已按时间排序。
+    每个极大连续 1 段即一次候选故障；merge_seconds 为短暂回落容忍：
+    0→1 距上次 1→0 不超过该秒数的 1 段判定为抖动，整段丢弃
+    （不计次数、不计时长——恢复后立刻抖几下不算新故障）。
+    merge_seconds=0 即严格口径：每个 1 段都计为一次故障。
+    窗口起始即处于故障（首个跳变是 1→0，或整窗无跳变）时从窗内首个故障点起算；
+    窗口结束仍未恢复的故障以窗内最后一个故障点闭合。
+    """
+    events = []          # 每次故障的 [起始, 结束]
+    cur_start = None     # 当前未闭合故障的起始
+    last_zero_at = None  # 最近一次 1→0 的时间
+
+    if transitions and float(transitions[0]["value"]) == 0:
+        cur_start = first_fault_dt
+    elif not transitions:
+        cur_start = first_fault_dt
+
+    for tr in transitions:
+        ts = datetime.fromisoformat(tr["timestamp"])
+        v = float(tr["value"])
+        if v == 0:  # 1→0：当前故障结束
+            if cur_start is not None:
+                events.append([cur_start, ts])
+                cur_start = None
+            last_zero_at = ts
+        else:       # 0→1：距上次恢复不超过容忍值 → 抖动段，整段丢弃
+            if cur_start is None:
+                if (last_zero_at is not None
+                        and (ts - last_zero_at).total_seconds() <= merge_seconds):
+                    pass  # 抖动：忽略该 0→1；其后 1→0 因 cur_start=None 也不会记入
+                else:
+                    cur_start = ts
+    if cur_start is not None:  # 窗口结束时故障仍未恢复
+        events.append([cur_start, last_fault_dt])
+    return events
+
+
 class HistoryDB:
     """SQLite 异步历史数据库"""
 
@@ -187,11 +227,16 @@ class HistoryDB:
         start_time: str,
         end_time: str,
         max_points: int = 1000,
+        interval_seconds: int = 0,
     ) -> List[Dict[str, Any]]:
         """
-        查询节点的历史数据
+        查询节点的历史数据（覆盖所选时间窗的整段范围，不再截断）
         - start_time / end_time: ISO 格式时间字符串
-        - max_points: 最大返回条数
+        - max_points: 仅保留的兼容参数，已不再用于截断（整窗覆盖）
+        - interval_seconds: 采样间隔（秒）
+            > 0 : 按整段窗口做时间桶聚合（每桶按窗口起点对齐、取最早一条），
+                  返回约 (窗长/间隔) 个点，覆盖全周期、点数可控；
+            <= 0: 返回窗口内全部原始点（无 LIMIT），适合短窗口/弹窗原始趋势
         """
         await self.flush()  # 先刷新 buffer 确保最新数据
 
@@ -204,14 +249,48 @@ class HistoryDB:
         if not await cursor.fetchone():
             return []
 
+        if interval_seconds and interval_seconds > 0:
+            # 整窗时间桶聚合：每桶（按窗口起点对齐）取最早一条，长窗口不会丢后期数据
+            try:
+                start_epoch = int(datetime.fromisoformat(start_time).timestamp())
+            except (ValueError, TypeError):
+                start_epoch = 0
+            bucket_sql = f"""
+                WITH ranked AS (
+                    SELECT timestamp, value, quality, source_timestamp, source,
+                           CAST((CAST(strftime('%s', timestamp) AS INTEGER) - ?) / ? AS INTEGER) AS bucket
+                    FROM [{table_name}]
+                    WHERE timestamp >= ? AND timestamp <= ?
+                ),
+                first_ts AS (
+                    SELECT bucket, MIN(timestamp) AS ts FROM ranked GROUP BY bucket
+                )
+                SELECT r.timestamp, r.value, r.quality, r.source_timestamp, r.source
+                FROM first_ts f
+                JOIN ranked r ON r.timestamp = f.ts
+                ORDER BY r.timestamp ASC
+            """
+            cursor = await self._db.execute(bucket_sql, (start_epoch, interval_seconds, start_time, end_time))
+            rows = await cursor.fetchall()
+            return [
+                {
+                    "timestamp": row["timestamp"],
+                    "value": round(row["value"], 2) if row["value"] is not None else None,
+                    "quality": row["quality"],
+                    "source_timestamp": row["source_timestamp"],
+                    "source": row["source"],
+                }
+                for row in rows
+            ]
+
+        # interval_seconds <= 0：返回窗口内全部原始点（无 LIMIT，覆盖整段窗口）
         sql = f"""
             SELECT timestamp, value, quality, source_timestamp, source
             FROM [{table_name}]
             WHERE timestamp >= ? AND timestamp <= ?
             ORDER BY timestamp ASC
-            LIMIT ?
         """
-        cursor = await self._db.execute(sql, (start_time, end_time, max_points))
+        cursor = await self._db.execute(sql, (start_time, end_time))
         rows = await cursor.fetchall()
 
         return [
@@ -224,6 +303,152 @@ class HistoryDB:
             }
             for row in rows
         ]
+
+    async def read_fault_summary(
+        self, node_id: str, start_time: str, end_time: str,
+        merge_seconds: int = 60, include_events: bool = True,
+        max_events: int = 5000, strict_min_seconds: float = 5.0,
+    ) -> Dict[str, Any]:
+        """
+        全窗口故障聚合（针对 ERR 布尔量 0/1）：扫描整段窗口，
+        统计是否出现过 1、异常次数、首次/最近异常时间。
+        不使用 LIMIT，长窗口（月/年）也不会漏掉后期瞬时故障。
+
+        故障次数口径（event_count）：ERR 由 0 变 1 再变 0 算 1 次故障
+        （即数 0→1 上升沿；窗口起始即为 1 的计 1 次）。
+        merge_seconds：短暂回落容忍，恢复后 60 秒内又变 1 的判定为信号抖动，
+        该 1 段整段丢弃（不计次数、不计时长）。
+        严格口径：仅统计「非抖动且单段持续 > strict_min_seconds 秒」的故障段
+        （0-1-0 持续时间 5 秒以内只算普通故障，不计入严格次数与时长）；
+        strict_min_seconds 默认 5 秒。
+        因此严格口径次数 ≤ 默认口径次数。
+        另返回累计故障时长 fault_seconds 与最长单次 longest_seconds（秒）；
+        以及严格口径的
+        strict_event_count / strict_fault_seconds / strict_longest_seconds。
+
+        事件明细 events：窗口内每个连续 1 段一行（含被判定为抖动的段），
+        每条含 start / end / seconds / counted / strict；
+        counted=false 表示该段被默认口径判定为抖动；
+        strict=true 表示计入严格口径（非抖动且持续 > strict_min_seconds 秒）。
+        longest_start / longest_end 为默认口径最长单次故障的起止时间，
+        strict_longest_start / strict_longest_end 为严格口径的。
+        max_events 限制单节点返回条数，超出时截断并置 events_truncated=True。
+        """
+        await self.flush()  # 先刷新 buffer 确保最新数据
+
+        table_name = self._safe_table_name(node_id)
+        cursor = await self._db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+            (table_name,),
+        )
+        if not await cursor.fetchone():
+            return {"has_fault": False, "fault_count": 0, "event_count": 0,
+                    "fault_seconds": 0, "longest_seconds": 0,
+                    "longest_start": None, "longest_end": None,
+                    "strict_event_count": 0, "strict_fault_seconds": 0, "strict_longest_seconds": 0,
+                    "strict_longest_start": None, "strict_longest_end": None,
+                    "events": [], "events_truncated": False,
+                    "first_fault": None, "last_fault": None}
+
+        sql = f"""
+            SELECT
+                COUNT(*) AS total,
+                SUM(CASE WHEN value <> 0 THEN 1 ELSE 0 END) AS fault_count,
+                MIN(CASE WHEN value <> 0 THEN timestamp END) AS first_fault,
+                MAX(CASE WHEN value <> 0 THEN timestamp END) AS last_fault,
+                MAX(value) AS max_val
+            FROM [{table_name}]
+            WHERE timestamp >= ? AND timestamp <= ?
+        """
+        cursor = await self._db.execute(sql, (start_time, end_time))
+        row = await cursor.fetchone()
+        fault_count = int(row["fault_count"] or 0)
+        result = {
+            "has_fault": fault_count > 0,
+            "fault_count": fault_count,
+            "event_count": 0,
+            "fault_seconds": 0,
+            "longest_seconds": 0,
+            "longest_start": None,
+            "longest_end": None,
+            "strict_event_count": 0,
+            "strict_fault_seconds": 0,
+            "strict_longest_seconds": 0,
+            "strict_longest_start": None,
+            "strict_longest_end": None,
+            "events": [],
+            "events_truncated": False,
+            "first_fault": row["first_fault"],
+            "last_fault": row["last_fault"],
+        }
+        if fault_count == 0:
+            return result
+
+        # 事件统计：取窗口内所有值跳变点（0→1 / 1→0），按上升沿归并故障次数
+        trans_sql = f"""
+            WITH f AS (
+                SELECT timestamp, value,
+                       LAG(value) OVER (ORDER BY timestamp) AS prev_v
+                FROM [{table_name}]
+                WHERE timestamp >= ? AND timestamp <= ?
+            )
+            SELECT timestamp, value FROM f
+            WHERE prev_v IS NOT NULL AND value <> prev_v
+            ORDER BY timestamp
+        """
+        cursor = await self._db.execute(trans_sql, (start_time, end_time))
+        transitions = await cursor.fetchall()
+
+        first_fault_dt = datetime.fromisoformat(result["first_fault"])
+        last_fault_dt = datetime.fromisoformat(result["last_fault"])
+
+        # 默认口径（容忍 merge_seconds 秒内回落）
+        events = _merge_fault_events(transitions, first_fault_dt, last_fault_dt, merge_seconds)
+        durations = [(e - s).total_seconds() for s, e in events]
+        result["event_count"] = len(events)
+        result["fault_seconds"] = int(sum(durations))
+        result["longest_seconds"] = int(max(durations)) if durations else 0
+
+        # 严格口径：非抖动 且 单段持续 > strict_min_seconds 秒
+        # （0-1-0 持续时间 5 秒以内只算普通故障，不计入严格次数与时长）
+        strict_pairs = [(s, e) for s, e in events
+                        if (e - s).total_seconds() > strict_min_seconds]
+        strict_durations = [(e - s).total_seconds() for s, e in strict_pairs]
+        result["strict_event_count"] = len(strict_pairs)
+        result["strict_fault_seconds"] = int(sum(strict_durations))
+        result["strict_longest_seconds"] = int(max(strict_durations)) if strict_durations else 0
+
+        # 最长单次故障的起止时间（两套口径各一组）
+        if durations:
+            li = durations.index(max(durations))
+            result["longest_start"] = events[li][0].isoformat(sep=" ")
+            result["longest_end"] = events[li][1].isoformat(sep=" ")
+        if strict_durations:
+            sli = strict_durations.index(max(strict_durations))
+            result["strict_longest_start"] = strict_pairs[sli][0].isoformat(sep=" ")
+            result["strict_longest_end"] = strict_pairs[sli][1].isoformat(sep=" ")
+
+        # 事件明细：窗口内每个连续 1 段一行（含被判定为抖动的段），
+        # counted=默认口径是否计入；strict=是否计入严格口径（非抖动且持续>strict_min_seconds）
+        if include_events:
+            all_segments = _merge_fault_events(transitions, first_fault_dt, last_fault_dt, 0)
+            counted_keys = {(s.isoformat(), e.isoformat()) for s, e in events}
+            out = []
+            for s, e in all_segments:
+                sec = (e - s).total_seconds()
+                counted = (s.isoformat(), e.isoformat()) in counted_keys
+                out.append({
+                    "start": s.isoformat(sep=" "),
+                    "end": e.isoformat(sep=" "),
+                    "seconds": round(sec, 3),
+                    "counted": counted,
+                    "strict": counted and sec > strict_min_seconds,
+                })
+            if len(out) > max_events:
+                out = out[:max_events]
+                result["events_truncated"] = True
+            result["events"] = out
+        return result
 
     async def read_latest(self, node_id: str) -> Optional[Dict[str, Any]]:
         """读取节点的最新一条历史记录"""

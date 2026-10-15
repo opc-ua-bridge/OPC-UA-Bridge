@@ -10,11 +10,13 @@ v3.0.0 改动：
 """
 
 import os
+import sys
 import logging
 import time
 import asyncio
 import io
 import math
+from pathlib import Path
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any, List
@@ -22,6 +24,7 @@ from typing import Optional, Dict, Any, List
 from fastapi import FastAPI, Depends, HTTPException, status, Query, Form, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse, RedirectResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 import structlog
 from pydantic import BaseModel, Field
@@ -40,9 +43,34 @@ structlog.configure(
         structlog.processors.add_log_level,
         structlog.processors.TimeStamper(fmt="iso"),
         structlog.processors.JSONRenderer()
-    ]
+    ],
+    # V1.5 日志降噪：过滤 DEBUG 级高频事件
+    # (cloud_sync_ok / history_db_flushed / heartbeat_written 每秒多条，是 stdout 刷屏主因)，
+    # 仅输出 INFO 及以上，避免日志无限增长。
+    wrapper_class=structlog.make_filtering_bound_logger(logging.INFO)
 )
 logger = structlog.get_logger()
+
+
+def _load_active_nodes() -> list:
+    """从 config/nodes.py 加载当前启用的订阅位点。
+
+    节点清单的唯一权威来源是 config/nodes.py（由位点清单 Excel 生成），
+    与 reporter/config.py 共用同一份定义，避免订阅与报表口径不一致。
+    """
+    import importlib
+
+    nodes_dir = Path(__file__).resolve().parents[2] / "config"
+    if str(nodes_dir) not in sys.path:
+        sys.path.insert(0, str(nodes_dir))
+    try:
+        mod = importlib.import_module("nodes")
+        return list(mod.active_nodes())
+    except Exception as e:
+        logger.error("default_nodes_load_failed", error=str(e))
+        raise RuntimeError(
+            "无法加载 config/nodes.py（%s）。请运行 同步位点.bat 从位点清单表格重新生成。" % e
+        )
 
 # OPC UA 客户端实例
 opcua_client: Optional[OPCUAClient] = None
@@ -51,9 +79,9 @@ opcua_client: Optional[OPCUAClient] = None
 security = HTTPBearer()
 
 # JWT 配置（生产环境请用环境变量存储 SECRET_KEY）
-JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY", "opcua-bridge-secret-key-2026-change-in-prod")
-JWT_ALGORITHM = "HS256"
-JWT_EXPIRE_MINUTES = 480  # 8 小时
+JWT_SECRET_KEY = settings.SECRET_KEY
+JWT_ALGORITHM = settings.ALGORITHM
+JWT_EXPIRE_MINUTES = settings.ACCESS_TOKEN_EXPIRE_MINUTES  # 30 分钟
 
 def create_access_token(data: dict) -> str:
     """生成 JWT access token"""
@@ -75,9 +103,52 @@ async def get_current_user(cred: HTTPAuthorizationCredentials = Depends(security
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Token 无效", headers={"WWW-Authenticate": "Bearer"})
 
-# 登录账号密码（生产环境请存入数据库或环境变量）
-LOGIN_USERNAME = os.environ.get("DASHBOARD_USER", "admin")
-LOGIN_PASSWORD = os.environ.get("DASHBOARD_PASS", "〔旧内置账号名〕")
+# 登录账号密码
+# 2026-10-15 安全加固：原实现把默认密码硬编码在代码里，且用 os.environ.get 读取 ——
+# 而 .env 由 pydantic-settings 加载、不会写入 os.environ，导致配置根本落不到代码上。
+# 现改为统一从 settings 读取（走 .env），代码里不再出现任何密码。
+LOGIN_USERNAME = settings.DASHBOARD_USERNAME
+LOGIN_PASSWORD = settings.DASHBOARD_PASSWORD
+TOTP_SECRET = settings.DASHBOARD_TOTP_SECRET  # 留空 = 关闭动态口令
+
+# 登录防爆破：记录每个账号的失败次数与解锁时间
+_LOGIN_FAILS: Dict[str, Dict[str, float]] = {}
+
+def _login_remain_lock(username: str) -> int:
+    """返回该账号尚需等待的秒数，0 表示未锁定"""
+    rec = _LOGIN_FAILS.get(username)
+    if not rec:
+        return 0
+    locked_until = rec.get("locked_until", 0.0)
+    if locked_until <= 0:
+        return 0  # 从未触发过锁定，必须保留记录，否则失败次数会被清掉、永远锁不上
+    remain = locked_until - time.time()
+    if remain <= 0:
+        _LOGIN_FAILS.pop(username, None)  # 锁定期已过，清除
+        return 0
+    return int(remain)
+
+def _verify_totp(code: str) -> bool:
+    """校验 TOTP 动态口令（6 位，30 秒一变）。未启用时返回 True。"""
+    if not TOTP_SECRET:
+        return True
+    if not code:
+        return False
+    try:
+        import pyotp  # 仅启用动态口令时才需要
+    except ImportError:
+        logger.error("totp_not_installed",
+                     message="已配置 DASHBOARD_TOTP_SECRET 但未安装 pyotp，无法校验动态口令")
+        return False
+    try:
+        return pyotp.TOTP(TOTP_SECRET).verify(str(code).strip(), valid_window=1)
+    except Exception:
+        return False
+
+# 启动自检：密钥仍是出厂默认值等于任何人可自签令牌，必须显式告警
+if JWT_SECRET_KEY == "your-secret-key-here-change-in-production":
+    logger.error("insecure_default_secret",
+                 message="SECRET_KEY 仍是出厂默认值，任何人可伪造管理员令牌！请立即在 .env 中配置随机密钥")
 
 # 应用启动时间
 _start_time = time.time()
@@ -100,33 +171,10 @@ async def lifespan(app: FastAPI):
     opcua_client._start_time = _start_time
 
     # 预注册默认采集节点（必须在 start() 之前，否则无推送触发退避）
-    # 节点来源：与 reporter 报表一致，R301~R310 共 10 反应器，每家仅 F01
-    _DEFAULT_NODE_IDS = [
-        f"ns=1;s={n}" for n in [
-            "FIT_05R301F01.PV","FIT_05R302F01.PV","FIT_05R303F01.PV",
-            "FIT_05R304F01.PV","FIT_05R305F01.PV","FIT_05R306F01.PV",
-            "FIT_05R307F01.PV","FIT_05R308F01.PV","FIT_05R309F01.PV",
-            "FIT_05R310F01.PV",
-            "FIQ_05R301F01.OUT","FIQ_05R302F01.OUT","FIQ_05R303F01.OUT",
-            "FIQ_05R304F01.OUT","FIQ_05R305F01.OUT","FIQ_05R306F01.OUT",
-            "FIQ_05R307F01.OUT","FIQ_05R308F01.OUT","FIQ_05R309F01.OUT",
-            "FIQ_05R310F01.OUT",
-            "FIT_05R301F01.ERR","FIT_05R302F01.ERR","FIT_05R303F01.ERR",
-            "FIT_05R304F01.ERR","FIT_05R305F01.ERR","FIT_05R306F01.ERR",
-            "FIT_05R307F01.ERR","FIT_05R308F01.ERR","FIT_05R309F01.ERR",
-            "FIT_05R310F01.ERR",
-            # 搅拌电机电流 IIAS（磺化釜 05A102~05A111，量程 0-50A）
-            "IIAS_05A102.PV","IIAS_05A103.PV","IIAS_05A104.PV",
-            "IIAS_05A105.PV","IIAS_05A106.PV","IIAS_05A107.PV",
-            "IIAS_05A108.PV","IIAS_05A109.PV","IIAS_05A110.PV",
-            "IIAS_05A111.PV",
-            # 搅拌电机电流故障 ERR（磺化釜 05A102~05A111）
-            "IIAS_05A102.ERR","IIAS_05A103.ERR","IIAS_05A104.ERR",
-            "IIAS_05A105.ERR","IIAS_05A106.ERR","IIAS_05A107.ERR",
-            "IIAS_05A108.ERR","IIAS_05A109.ERR","IIAS_05A110.ERR",
-            "IIAS_05A111.ERR",
-        ]
-    ]
+    # 节点来源：config/nodes.py（由位点清单 Excel 表格生成，勿手工编辑本段）
+    # 与 reporter/config.py 共用同一份清单，保证订阅与报表口径一致。
+    _DEFAULT_NODE_IDS = _load_active_nodes()
+    logger.info("default_nodes_loaded", count=len(_DEFAULT_NODE_IDS))
     opcua_client.add_nodes(_DEFAULT_NODE_IDS)
 
     ok = await opcua_client.start()
@@ -226,13 +274,56 @@ async def health_check():
 
 # 登录端点（无需鉴权）
 @app.post("/api/v1/auth/login", tags=["认证"], summary="用户登录，返回 JWT")
-async def login(username: str = Form(...), password: str = Form(...)):
-    """验证账号密码，返回 JWT access token"""
-    if username == LOGIN_USERNAME and password == LOGIN_PASSWORD:
+async def login(request: Request, username: str = Form(...), password: str = Form(...), totp: str = Form("")):
+    """验证账号密码（+ 动态口令），返回 JWT access token"""
+    client_ip = request.client.host if request.client else "unknown"
+
+    # 1) 防爆破：账号处于锁定期则直接拒绝
+    remain = _login_remain_lock(username)
+    if remain > 0:
+        logger.warning("login_locked", username=username, ip=client_ip, remain_seconds=remain)
+        raise HTTPException(status_code=429, detail=f"尝试过于频繁，请 {remain} 秒后重试")
+
+    # 2) 校验账号密码。未配置密码时一律拒绝，避免出现空密码被放行
+    ok = bool(LOGIN_PASSWORD) and username == LOGIN_USERNAME and password == LOGIN_PASSWORD
+
+    # 3) 动态口令（配置了 DASHBOARD_TOTP_SECRET 才启用）
+    totp_bad = False
+    if ok and TOTP_SECRET and not _verify_totp(totp):
+        ok = False
+        totp_bad = True
+
+    if ok:
+        _LOGIN_FAILS.pop(username, None)
+        logger.info("login_success", username=username, ip=client_ip)
         token = create_access_token({"sub": username, "role": "admin"})
         return {"access_token": token, "token_type": "bearer", "expires_minutes": JWT_EXPIRE_MINUTES}
-    logger.warning("login_failed", username=username)
-    raise HTTPException(status_code=401, detail="账号或密码错误")
+
+    # 4) 失败计数与锁定
+    rec = _LOGIN_FAILS.setdefault(username, {"count": 0, "locked_until": 0.0})
+    rec["count"] += 1
+    if rec["count"] >= settings.LOGIN_MAX_FAILS:
+        rec["locked_until"] = time.time() + settings.LOGIN_LOCK_SECONDS
+        rec["count"] = 0
+        logger.warning("login_locked_out", username=username, ip=client_ip,
+                       lock_seconds=settings.LOGIN_LOCK_SECONDS)
+        raise HTTPException(
+            status_code=429,
+            detail=f"连续失败 {settings.LOGIN_MAX_FAILS} 次，已锁定 {settings.LOGIN_LOCK_SECONDS} 秒")
+
+    logger.warning("login_failed", username=username, ip=client_ip,
+                   fail_count=rec["count"], totp_invalid=totp_bad)
+    raise HTTPException(status_code=401,
+                        detail="动态口令错误" if totp_bad else "账号或密码错误")
+
+
+@app.get("/api/v1/auth/login-mode", tags=["认证"], summary="登录模式：是否需要动态口令")
+async def login_mode():
+    """供前端判断登录框要不要显示动态口令输入框（无需鉴权，不泄露密钥）"""
+    return {
+        "totp_enabled": bool(TOTP_SECRET),
+        "expires_minutes": JWT_EXPIRE_MINUTES,
+    }
 
 
 # 节点管理路由
@@ -390,48 +481,109 @@ async def read_history(
             detail=f"读取历史数据失败: {str(e)}"
         )
 
+# ─── 位点配置（看板专用）─────────────────────────────────
+# 仪表类型中文名：由用户确认的叫法；表里若出现新类型，回退显示为代码本身
+KIND_LABELS = {
+    "TIT": "温度",
+    "FIT": "流量",
+    "PIT": "压力",
+    "ZZT": "SIS转速",
+    "AIT": "分析仪",
+    "IIAS": "电流",
+    "TZT": "SIS温度",
+    "GSH": "阀位反馈",
+    "PZT": "SIS压力",
+    "LIT": "液位",
+}
+
+
+def _load_node_config():
+    """读取 config/nodes.py（由 Excel 位点表同步生成）"""
+    bridge_root = Path(__file__).resolve().parents[2]
+    if str(bridge_root) not in sys.path:
+        sys.path.insert(0, str(bridge_root))
+    from config import nodes as N
+    return N
+
+
+@app.get("/api/v1/config/nodes", tags=["节点管理"])
+async def get_config_nodes(user: str = Depends(get_current_user)):
+    """
+    看板专用的位点配置：分组 + 单位 + 故障信号配对 + 仪表类型。
+
+    与 /api/v1/nodes 的区别：那个是 browse OPC UA 服务器（受单会话限制、
+    失败时降级返回缓存快照），本接口直接读 config/nodes.py —— 与 Excel
+    位点表同步，是看板分组/单位/类型的唯一权威来源。
+
+    返回结构：
+      groups: [{name, order, nodes:[{id, unit, err, kind}]}]  只含实时值(PV/VALUE)
+      kinds : [{code, label, count}]  仪表类型及其数量，供筛选下拉使用
+      total : 实时值点位总数
+    """
+    try:
+        N = _load_node_config()
+    except Exception as e:
+        logger.error("load_node_config_failed", error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"读取位点配置失败: {str(e)}",
+        )
+
+    units = getattr(N, "UNITS", {}) or {}
+
+    def unit_of(node):
+        if node in units:
+            return units[node]
+        if node.endswith(".ERR"):
+            return units.get(node[:-4] + ".PV", units.get(node[:-4] + ".VALUE", ""))
+        return ""
+
+    groups = []
+    kind_counter = {}
+    total = 0
+
+    for gname in N.active_groups():
+        d = N.GROUPS[gname]
+        items = []
+        for pv in d.get("pv", []):
+            kind = pv.split("_")[0]
+            items.append({
+                "id": pv,
+                "unit": unit_of(pv),
+                "err": d.get("err", {}).get(pv),
+                "kind": kind,
+            })
+            kind_counter[kind] = kind_counter.get(kind, 0) + 1
+            total += 1
+        groups.append({
+            "name": gname,
+            "order": d.get("order", len(groups) + 1),
+            "nodes": items,
+        })
+
+    kinds = [
+        {"code": k, "label": KIND_LABELS.get(k, k), "count": c}
+        for k, c in sorted(kind_counter.items(), key=lambda x: -x[1])
+    ]
+
+    return {"groups": groups, "kinds": kinds, "total": total}
+
+
 # Dashboard 看板
 @app.get("/dashboard", tags=["可视化"])
 async def dashboard():
     """OPC UA 可视化看板"""
     from fastapi.responses import FileResponse
     import os
-    dashboard_path = os.path.join(os.path.dirname(__file__), "..", "..", "dashboard.html")
+    # V2 看板：点位/分组/单位全部由 GET /api/v1/config/nodes 驱动
+    # 回退 V1.4 只需把文件名改回 dashboard.html
+    dashboard_path = os.path.join(os.path.dirname(__file__), "..", "..", "dashboard_v2.html")
     return FileResponse(dashboard_path, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
 
-# Dashboard 测试版
-@app.get("/dashboard_test", tags=["可视化"])
-async def dashboard_test():
-    """OPC UA 可视化看板（测试版）"""
-    from fastapi.responses import FileResponse
-    import os
-    test_path = os.path.join(os.path.dirname(__file__), "..", "..", "dashboard_test.html")
-    return FileResponse(test_path)
-
-# Dashboard 测试版2（测试版1 + 实时卡片筛选）
-@app.get("/dashboard_test2", tags=["可视化"])
-async def dashboard_test2():
-    """OPC UA 可视化看板（测试版2 — 含实时卡片 WPS 筛选）"""
-    from fastapi.responses import FileResponse
-    import os
-    test2_path = os.path.join(os.path.dirname(__file__), "..", "..", "dashboard_test2.html")
-    return FileResponse(test2_path)
-
-@app.get("/dashboard_test3", tags=["可视化"])
-async def dashboard_test3():
-    """OPC UA 可视化看板（测试版3 — 含卡片弹窗实时+历史趋势图）"""
-    from fastapi.responses import FileResponse
-    import os
-    test3_path = os.path.join(os.path.dirname(__file__), "..", "..", "dashboard_test3.html")
-    return FileResponse(test3_path)
-
-@app.get("/dashboard_test4", tags=["可视化"])
-async def dashboard_test4():
-    """OPC UA 可视化看板（测试版4 — 新增 IIAS 搅拌电机电流卡片）"""
-    from fastapi.responses import FileResponse
-    import os
-    test4_path = os.path.join(os.path.dirname(__file__), "..", "..", "dashboard_test4.html")
-    return FileResponse(test4_path)
+# 本地静态资源（Chart.js 等），避免依赖外部 CDN，断网也能渲染趋势图
+_STATIC_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "static")
+os.makedirs(_STATIC_DIR, exist_ok=True)
+app.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
 
 # Prometheus 指标端点
 @app.get("/metrics", tags=["监控"])
@@ -457,7 +609,7 @@ class BatchHistoryRequest(BaseModel):
     node_ids: List[str] = Field(..., description="节点ID列表，如 ['ns=1;s=FIT_05R301F01.PV']")
     start_time: str = Field(..., description="起始时间 ISO格式")
     end_time: str = Field(..., description="结束时间 ISO格式")
-    interval_seconds: int = Field(60, ge=0, le=3600, description="采样间隔（秒），默认60，0=全量原始数据")
+    interval_seconds: int = Field(60, ge=0, le=86400, description="采样间隔（秒），默认60，0=全量原始数据")
 
 class BatchHistoryResponse(BaseModel):
     series: List[Dict[str, Any]]
@@ -491,6 +643,26 @@ def _sample_data(rows: List[Dict], interval_seconds: int, start_time: str, end_t
     return sampled
 
 
+def _guard_window_points(start_time: str, end_time: str, interval_seconds: int, limit: int = 1000000) -> None:
+    """透明护栏：防止极端组合（长窗口 + 极小采样间隔）撑爆服务。
+    SQLite 服务端桶聚合实测百万级窗口仅需亚秒级耗时，上限设为 100 万点/条；
+    仅在校验超限时抛 400 并明确提示；非静默截断，正常长窗口（合理间隔）不受影响。"""
+    if not interval_seconds or interval_seconds <= 0:
+        return
+    try:
+        span = (datetime.fromisoformat(end_time) - datetime.fromisoformat(start_time)).total_seconds()
+    except (ValueError, TypeError):
+        return
+    if span <= 0:
+        return
+    approx = int(span / interval_seconds)
+    if approx > limit:
+        raise HTTPException(
+            status_code=400,
+            detail=f"所选范围与采样间隔组合点数过多（约 {approx // 10000} 万点/条），请增大采样间隔或缩小时间范围"
+        )
+
+
 @app.post("/api/v1/history/query", response_model=BatchHistoryResponse, tags=["历史数据"])
 async def batch_history_query(req: BatchHistoryRequest, user: str = Depends(get_current_user)):
     """
@@ -499,6 +671,7 @@ async def batch_history_query(req: BatchHistoryRequest, user: str = Depends(get_
     """
     if not opcua_client or not opcua_client.history_db:
         raise HTTPException(status_code=503, detail="历史数据库未就绪")
+    _guard_window_points(req.start_time, req.end_time, req.interval_seconds)
 
     series = []
     total = 0
@@ -508,7 +681,7 @@ async def batch_history_query(req: BatchHistoryRequest, user: str = Depends(get_
             node_id=node_id,
             start_time=req.start_time,
             end_time=req.end_time,
-            max_points=50000,
+            interval_seconds=req.interval_seconds,
         )
         sampled = _sample_data(rows, req.interval_seconds, req.start_time, req.end_time)
         series.append({
@@ -531,6 +704,7 @@ async def batch_history_export(req: BatchHistoryRequest, user: str = Depends(get
     """
     if not opcua_client or not opcua_client.history_db:
         raise HTTPException(status_code=503, detail="历史数据库未就绪")
+    _guard_window_points(req.start_time, req.end_time, req.interval_seconds)
 
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -586,7 +760,7 @@ async def batch_history_export(req: BatchHistoryRequest, user: str = Depends(get
     for node_id in req.node_ids:
         rows = await opcua_client.history_db.read_history(
             node_id=node_id, start_time=req.start_time,
-            end_time=req.end_time, max_points=50000,
+            end_time=req.end_time, interval_seconds=req.interval_seconds,
         )
         # 按桶分配：每个桶取离桶起始时间最近的值
         bucket_vals = {}
@@ -634,6 +808,62 @@ async def batch_history_export(req: BatchHistoryRequest, user: str = Depends(get
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+class FaultQueryRequest(BaseModel):
+    node_ids: List[str] = Field(..., description="ERR 节点ID列表，如 ['ns=1;s=FIT_05R301F01.ERR']")
+    start_time: str = Field(..., description="起始时间 ISO格式")
+    end_time: str = Field(..., description="结束时间 ISO格式")
+    merge_seconds: int = Field(60, description="短暂回落容忍秒数：恢复后该秒数内又变 1 判定为信号抖动并整段丢弃")
+    strict_min_seconds: float = Field(5, description="严格口径门槛秒数：0-1-0 持续时间不超过该值只算普通故障，不计入严格次数与时长")
+    include_events: bool = Field(True, description="是否返回故障事件明细（逐条起止时间）")
+    max_events: int = Field(5000, description="单节点最多返回的事件明细条数，超出截断")
+
+
+@app.post("/api/v1/history/faults", tags=["历史数据"])
+async def query_faults(req: FaultQueryRequest, user: str = Depends(get_current_user)):
+    """
+    仪表故障查询：对所选 ERR 节点在整段窗口内做聚合，
+    返回每个节点是否出现过故障(ERR=1)、异常次数、首次/最近异常时间。
+    长窗口（月/年）也 100% 准确，不会漏掉后期瞬时故障。
+    故障次数口径：ERR 0→1→0 算 1 次（默认容忍 60 秒内短暂回落）。
+    同时返回严格口径（非抖动且单段持续 > 5 秒；5 秒以内只算普通故障）的
+    strict_event_count / strict_fault_seconds。
+    events 为故障事件明细（窗口内每个连续 1 段一条：start/end/seconds/counted/strict），
+    counted=false 表示该段被默认口径判为抖动丢弃；strict=true 表示计入严格口径。
+    """
+    if not opcua_client or not opcua_client.history_db:
+        raise HTTPException(status_code=503, detail="历史数据库未就绪")
+
+    results = []
+    for node_id in req.node_ids:
+        s = await opcua_client.history_db.read_fault_summary(
+            node_id, req.start_time, req.end_time, merge_seconds=req.merge_seconds,
+            include_events=req.include_events, max_events=req.max_events,
+            strict_min_seconds=req.strict_min_seconds,
+        )
+        display = node_id.split("s=")[-1] if "s=" in node_id else node_id
+        results.append({
+            "node_id": node_id,
+            "display_name": display,
+            "has_fault": s["has_fault"],
+            "fault_count": s["fault_count"],
+            "event_count": s["event_count"],
+            "fault_seconds": s["fault_seconds"],
+            "longest_seconds": s["longest_seconds"],
+            "longest_start": s.get("longest_start"),
+            "longest_end": s.get("longest_end"),
+            "strict_event_count": s.get("strict_event_count", 0),
+            "strict_fault_seconds": s.get("strict_fault_seconds", 0),
+            "strict_longest_seconds": s.get("strict_longest_seconds", 0),
+            "strict_longest_start": s.get("strict_longest_start"),
+            "strict_longest_end": s.get("strict_longest_end"),
+            "events": s.get("events", []),
+            "events_truncated": s.get("events_truncated", False),
+            "first_fault": s["first_fault"],
+            "last_fault": s["last_fault"],
+        })
+    return {"results": results, "total": len(results)}
+
 
 # 启动说明
 if __name__ == "__main__":

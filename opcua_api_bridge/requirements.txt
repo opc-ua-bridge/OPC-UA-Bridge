@@ -1,43 +1,53 @@
 # OPC UA REST API 桥接器 - 依赖包
+#
+# 2026-10-15 重写说明：
+#   原文件按「设想」编写，与代码实际 import 严重不符 —— 列出了 7 个零引用的包，
+#   却漏掉了最关键的 asyncua（换机重建环境必然失败）。现按 src/ reporter/ scripts/ config/
+#   的实际 import 逐项核对，并按当前虚拟环境实测版本锁定，重建时可直接还原。
+#   核对命令：grep -rhoE "^(import|from) [a-zA-Z_][a-zA-Z0-9_]*" src/ reporter/ scripts/ config/ | sort -u
 
-# Web框架
-fastapi
-uvicorn[standard]
-python-multipart
+# ---------- 核心依赖（运行必需）----------
 
-# OPC UA 客户端（使用同步版本避免异步 API 兼容性问题）
-opcua
+# Web 框架与 ASGI 服务器
+fastapi==0.136.1
+uvicorn[standard]==0.47.0
+python-multipart                 # 登录接口的 Form 表单解析（FastAPI 的 Form(...) 依赖它）
 
-# 数据验证
-pydantic
-pydantic-settings
+# OPC UA 客户端（异步）
+# 注意：是 asyncua（异步），不是 opcua（同步）。client.py: from asyncua import Client as AsyncClient, ua
+asyncua==1.1.8
 
-# 数据库和缓存
-redis
-sqlalchemy
+# 数据校验与配置管理
+pydantic==2.13.4
+pydantic-settings==2.14.1        # 读取 .env（SECRET_KEY、账号密码等）
 
-# 监控和日志
-prometheus-client
-structlog
-pyyaml
+# 数据库：异步 SQLite
+aiosqlite==0.22.1
 
-# 安全和认证
-python-jose[cryptography]
-passlib[bcrypt]
-python-dotenv
+# 监控与结构化日志
+prometheus-client==0.25.0
+structlog==25.5.0
 
-# 测试
-pytest
-pytest-asyncio
-httpx
+# 认证：JWT 令牌
+# 注意：是 PyJWT（import jwt），不是 python-jose
+PyJWT==2.13.0
 
-# 工具
-python-dateutil
-pandas
-numpy
+# 报表导出（Excel）
+openpyxl==3.1.5
 
-# 部署
-gunicorn
+# ---------- 可选依赖 ----------
 
-# 报表模块
-openpyxl
+# 动态口令（TOTP 二次验证）：仅在 .env 配置了 DASHBOARD_TOTP_SECRET 时才需要
+# pyotp==2.10.0                  # 校验手机上的 6 位动态码
+# segno==1.6.6                   # 生成绑定二维码（纯 Python，无需 Pillow）
+
+# ---------- 已移除（代码从未使用，勿再加回）----------
+# opcua              同步库，本项目从头到尾用的是异步 asyncua
+# python-jose        代码用 PyJWT，从未 import jose
+# redis              无引用，缓存走进程内字典
+# sqlalchemy         无引用，直接用 sqlite3 + aiosqlite
+# passlib[bcrypt]    与 bcrypt>=4.1 存在已知兼容问题（报错 password cannot be longer than 72 bytes）
+#                    本项目密码哈希改用标准库 hashlib.scrypt，零依赖
+# pandas / numpy / pyyaml / python-dateutil   全项目 0 处引用
+# gunicorn           Windows 环境由 NSSM 托管服务，不需要
+# pytest / httpx     保留删除：tests/ 目录已无有效用例，需要时再单独安装

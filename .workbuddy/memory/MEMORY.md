@@ -34,6 +34,7 @@
 | 记忆管理 | 长期记忆统一在 WorkBuddy .workbuddy/memory/ 同步到 Git 仓库 |
 | Dashboard 测试 | 页面改完后用 `?test` URL 参数模拟边界场景（如 ERR=1），验证通过后删除测试代码 |
 | 记忆同步 | **每次写完每日日志，必须同步更新 MEMORY.md**，不能只写日志 |
+| 简单验证用户自测 | 功能改完后不主动写 vm/Node 模拟测试脚本自证，用户在浏览器页面实测更快；只做语法/静态自检。仅当用户反馈问题后才写脚本定位根因 |
 
 ---
 
@@ -653,3 +654,79 @@ unit_of('FIT_05B12F10.ERR')   # 'kg/h'（ERR 自动回退到其 PV 的单位）
 
 `UNITS` 不参与 `active_nodes()`，因此**改单位不会触发报表重建**——
 只有订阅点位的集合或顺序变化才会触发整月重算。
+
+## Dashboard V2（2026-10-12 上线，V1.4 冻结保留）
+
+| 项 | 约定 |
+|---|---|
+| 文件 | `opcua_api_bridge/dashboard_v2.html`（V2.0）；`dashboard.html` = V1.4 冻结 |
+| 回退 | 改 `main_v1_5.py` 里 `/dashboard` 的 `dashboard_path` 文件名即可 |
+| 数据源 | **`GET /api/v1/config/nodes`**（读 `config/nodes.py`），不走 OPC UA browse，不受单会话限制 |
+| 卡片 | 只显示 171 个实时值（PV/VALUE）；ERR 不出卡片，只做红边 + Bad 标记 |
+| 筛选 | 状态（单）+ 工序（多）+ 仪表类型（多）+ 搜索；状态只管卡片，其余同时管"哪些点能进篮" |
+| 查询篮 | 卡片勾选，**上限 20**，**切换筛选不清空**；历史查询取点来自 `getSelectedNodes()` |
+
+**仪表类型中文名（用户确认，别改）**：
+TIT 温度 / FIT 流量 / PIT 压力 / IIAS 电流 / LIT 液位 /
+AIT 分析仪 / GSH 阀位反馈 / TZT SIS温度 / PZT SIS压力 / ZZT SIS转速
+
+**历史数据是秒级，不是分钟级**：平均 3.1 秒/点（1~10 秒），单表 886 万行。
+采样间隔的秒级档位有效；快捷范围推荐 1h→30s、今天/昨天→5min、7天→30min。
+
+**两个易踩的坑**：
+1. `active_nodes()` 返回的字符串**已含 `ns=1;s=` 前缀**，别再加一次
+   （重复前缀会被 client 白名单拦截，表现为全表 Bad）
+2. ERR 点位的值是**布尔**（False/True）不是 0/1，用 `Number(v) !== 0` 判定
+
+## Dashboard V2 启动崩溃修复（2026-10-12）
+
+- **症状**：V2 打开后下拉无法展开、状态永远"连接中..."、卡片 0/0 张
+- **根因**：V2 重写 JS 丢了 V1.4 的全局声明（`pollTimer`、弹窗 5 变量 +
+  `POPUP_MAX_POINTS`、`toLocalISO` 函数）。`if (pollTimer)` 读未声明变量抛
+  ReferenceError，DOMContentLoaded 初始化中断，loadConfig/轮询全没跑。
+  V1.4 能跑是因为末尾重复的 `startPollLoop`（用 `_pollTimer`）覆盖了有问题的版本
+- **修复**：script 顶部补 7 个声明 + `toLocalISO` 别名函数（只加不删）
+- **教训**：
+  1. 改造前端 JS 后必须核对所有引用标识符都有声明；`node --check` 只查语法不查未定义变量
+  2. 定位前端运行时错误可用 Node vm + DOM 桩 + 真实 fetch 模拟整页执行（本机
+     npm/agent-browser 因网络装不了，此法可靠）
+  3. `/dashboard` 是 FileResponse+no-store 每次读盘，改 HTML 不用重启服务
+- 备份：`dashboard_v2.html.20261012-162655.pre_fix_polltimer.bak`（D:/opcua_log_archive/）
+
+## V2 声明丢失（第二轮，2026-10-12 16:45）
+
+- 历史查询报 `chart is not defined`：`chart`、`lastQueryData` 声明同样在重写中丢失
+- 已补齐，V2 声明块现与 V1.4 完全对齐：
+  `pollTimer / chart / lastQueryData / popupNode / popupRtBuffer / popupRtChart /
+  popupHistChart / popupHistData / POPUP_MAX_POINTS` + `toLocalISO` 别名函数
+- **测试教训**：用 Node 模拟页面执行时，async 页面函数（queryHistory/exportExcel 等）
+  **必须 await**，否则内部异常变成未捕获 rejection，测试显示 OK 的假绿
+- **排查手法**：① 裸标识符扫描（去字符串/注释后比对声明集合）② V1.4 声明块逐条对照
+
+### V2 已知依赖（别再删）
+- Chart.js 走 CDN `cdn.jsdelivr.net/npm/chart.js@4.4.8`（本机可达，206KB）
+- `/dashboard` = FileResponse + no-store 每次读盘，改 HTML 不用重启服务
+
+## 单位显示规范（2026-10-12 起，重要）
+
+- **单位唯一来源**：`/api/v1/config/nodes` → 前端 `UNIT_MAP` / `pointUnit(id)`，
+  底层是 `config/nodes.py` 的 `UNITS`（由 Excel 位点表 `scripts/sync_nodes.py` 同步）
+- **严禁再按仪表类型硬编码单位**：FIT 有 kg/h/L/h/m³/h/Nm³/h 四种，
+  老代码 `FIT→kg/h、其余→A` 导致温度压力转速全显示 A（已修）
+- 无单位（GSH 10 个点）显示为空，不臆造；新增点位务必确认 Excel 单位列有值
+- 实测单位分布：TIT ℃(35) / FIT kg·h·m³·Nm³(34) / PIT kPa29+MPa1 / ZZT r/min(20) /
+  IIAS A(10) / AIT g/cm³10+PH6 / TZT ℃(10) / GSH 无(10) / PZT MPa(3) / LIT %(3)
+
+## 故障导出规范（2026-10-13 起，重要）
+
+- **导出主形态 = 故障事件清单**（每次故障一行，起止精确到秒），**不再导出等距全量采样网格**
+  - 原因：等距网格体积巨大（12.7 万行/十几 MB），且受 Excel 65536 行上限与前端 30 万点护栏限制
+    被迫放大间隔（1800 秒），把 IIAS 的 1 秒级故障完全抹平
+- **Sheet 结构**：全部 ERR 导出 = Sheet1「全局分析」+ Sheet2「故障事件清单」；单位号导出 = 单 Sheet 清单
+- **事件清单口径**：按**严格口径**逐条列（每个连续 1 段一行），`counted=false` 表示被默认口径
+  判为抖动丢弃 —— 数 `counted=true` 的行即默认口径次数，一份清单还原两套口径
+- **数据量参考**：138 个 ERR 位号 × 3 个月 → 861 条事件 / 540KB（原网格十几 MB）
+- **后端接口**：`/api/v1/history/faults` 支持 `include_events`(默认 true) / `max_events`(默认 5000)，
+  返回 `events[]` / `longest_start` / `longest_end` / 严格口径对应字段
+- **配置接口结构**：`/api/v1/config/nodes` = `groups[].nodes[]`（node = `{id,unit,err,kind}`，
+  工序名在 `group.name`），**不是** `points[]`（按 points 解析会得到 0 个位号）

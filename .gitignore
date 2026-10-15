@@ -38,3 +38,13 @@ opcua_api_bridge/reports/
 # ===== 报表运行产物（不推送 Git）=====
 # 分钟报表本体、meta 指纹、归档/损坏备份、月报表均由程序实时生成
 opcua_api_bridge/reporter/output/
+
+# ===== 子目录下的 .workbuddy =====
+# 记忆文件需要随代码一起推送（保留版本历史），临时文件不推送
+opcua_api_bridge/.workbuddy/*
+!opcua_api_bridge/.workbuddy/memory/
+
+# ===== 文档生成流水线的中间产物（不推送 Git）=====
+output/
+*predictive_report*.html
+*weekly*.xlsx

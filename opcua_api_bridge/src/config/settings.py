@@ -44,6 +44,17 @@ class Settings(BaseSettings):
     )
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
+
+    # 看板登录凭据（2026-10-15 新增）
+    # 原实现把默认密码硬编码在 main_v1_5.py 里，且用 os.environ.get 读取 —— 而 .env 由
+    # pydantic-settings 加载、不会写入 os.environ，导致配置根本落不到代码上。现统一走 settings。
+    DASHBOARD_USERNAME: str = Field(default="admin", description="看板登录账号")
+    DASHBOARD_PASSWORD: str = Field(default="", description="看板登录密码，留空则拒绝所有登录")
+    DASHBOARD_TOTP_SECRET: str = Field(default="", description="TOTP 动态口令密钥（hex），留空则关闭动态口令")
+
+    # 登录防爆破：同一账号连续失败达到阈值后锁定
+    LOGIN_MAX_FAILS: int = Field(default=5, description="连续失败次数上限")
+    LOGIN_LOCK_SECONDS: int = Field(default=300, description="锁定时长（秒）")
     
     # CORS 配置
     ALLOWED_ORIGINS: List[str] = ["http://localhost:8080", "http://127.0.0.1:8080"]

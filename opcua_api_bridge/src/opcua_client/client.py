@@ -13,10 +13,13 @@ Version: 7.1.0
 """
 
 import asyncio
+import importlib
 import logging
 import os
+import sys
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Optional, Dict, Any, List, Set
 
 from asyncua import Client as AsyncClient, ua
@@ -150,6 +153,13 @@ NETWORK_CHECK_TIMEOUT = 5
 # 心跳间隔：每 N 秒将缓存值强制写入 SQLite（保证时间序列连续）
 HEARTBEAT_INTERVAL = 10
 
+# 活性探测间隔（秒）：定期读 ServerState 证明链路存活。
+# 必须小于 PUSH_TIMEOUT，才能在数据静止（值都没变）时持续刷新存活时间，避免误判断链。
+ALIVE_PROBE_INTERVAL = 60
+
+# 活性探测连续失败达到该次数即认定链路不可用（心跳停止写库，避免旧值伪装成正常数据）
+ALIVE_FAIL_THRESHOLD = 2
+
 # 订阅推送数据写入 SQLite 的批量 buffer 配置
 WRITE_BUFFER_SIZE = 50
 WRITE_BUFFER_TIMEOUT = 2  # 秒
@@ -271,6 +281,12 @@ class OPCUAClient:
         # 需要采集的节点列表
         self._collect_nodes: Set[str] = set()
 
+        # 订阅白名单（来源 config/nodes.py 的 active_nodes()）
+        # 作用：防止运行时被外部请求（如看板 batch-read）把已下线的节点重新加回订阅
+        # None 表示「未启用过滤」——清单加载失败时保持原有行为，避免服务不可用
+        self._allowed_nodes: Optional[Set[str]] = None
+        self._allowed_loaded: bool = False
+
         # OPC UA 客户端实例
         self._client: Optional[AsyncClient] = None
         self._subscription = None
@@ -291,6 +307,12 @@ class OPCUAClient:
 
         # 退避解禁时间：time.time() > _retry_after 才允许重连（0=立即可连）
         self._retry_after: float = 0
+
+        # 活性探测：keepalive 不触发 datachange 回调，数据静止时 _last_push_time 不更新，
+        # 单看推送时间会把「值确实没变」误判为断链。定期读 ServerState 证明链路存活。
+        self._last_alive_time: float = 0   # 0 = 从未探测成功
+        self._alive_fail: int = 0          # 连续探测失败次数
+        self._alive_task = None
 
         # 推送数据 buffer（批量写入 SQLite）
         self._write_buffer: List[Dict[str, Any]] = []
@@ -326,6 +348,9 @@ class OPCUAClient:
         # 启动云端实时同步任务（每秒写一次最新值到 TDSQL-C）
         self._cloud_sync_task = asyncio.create_task(self._cloud_sync_loop())
 
+        # 启动活性探测（区分「数据静止」与「真断链」，避免误判重连）
+        self._alive_task = asyncio.create_task(self._alive_probe_loop())
+
         # 启动采集循环
         self._collect_task = asyncio.create_task(self._collect_loop())
         logger.info("adaptive_collect_started", mode="default_subscribe",
@@ -354,6 +379,15 @@ class OPCUAClient:
             except asyncio.CancelledError:
                 pass
             self._heartbeat_task = None
+
+        # 取消活性探测任务
+        if self._alive_task and not self._alive_task.done():
+            self._alive_task.cancel()
+            try:
+                await self._alive_task
+            except asyncio.CancelledError:
+                pass
+            self._alive_task = None
 
         # 取消云端同步任务
         if self._cloud_sync_task and not self._cloud_sync_task.done():
@@ -387,8 +421,57 @@ class OPCUAClient:
     #  节点注册（由 API 层调用）                                              #
     # ------------------------------------------------------------------ #
 
+    def _load_allowed_nodes(self) -> Optional[Set[str]]:
+        """加载订阅白名单 = config/nodes.py 的 active_nodes()。
+
+        返回 None 表示「不启用过滤」——清单缺失或加载异常时保持原有行为，
+        避免因为一张清单就把整个采集服务搞成不可用。
+        """
+        try:
+            nodes_dir = Path(__file__).resolve().parents[2] / "config"
+            if str(nodes_dir) not in sys.path:
+                sys.path.insert(0, str(nodes_dir))
+            mod = importlib.import_module("nodes")
+            allowed = set(mod.active_nodes())
+            if not allowed:
+                logger.warning("allowed_nodes_empty", msg="config/nodes.py 返回空清单，不启用过滤")
+                return None
+            logger.info("allowed_nodes_loaded", count=len(allowed))
+            return allowed
+        except Exception as e:
+            logger.warning(
+                "allowed_nodes_load_failed",
+                error=str(e),
+                msg="订阅白名单未启用，保持原有行为",
+            )
+            return None
+
+    def _get_allowed_nodes(self) -> Optional[Set[str]]:
+        """惰性加载并缓存白名单（进程内只加载一次）。"""
+        if not self._allowed_loaded:
+            self._allowed_loaded = True
+            self._allowed_nodes = self._load_allowed_nodes()
+        return self._allowed_nodes
+
     def add_nodes(self, node_ids: List[str]):
-        """注册需要采集的节点。"""
+        """注册需要采集的节点。
+
+        白名单守卫：不在 config/nodes.py 清单内的节点一律拒绝注册。
+        目的——看板 batch-read 每次都会调 add_nodes，若不设限，
+        已下线的位点（如 FIQ）会被前端硬编码清单重新拉回订阅，
+        导致「配置里删了、运行时又活过来」。
+        """
+        allowed = self._get_allowed_nodes()
+        if allowed is not None:
+            rejected = [nid for nid in node_ids if nid not in allowed]
+            if rejected:
+                logger.warning(
+                    "nodes_rejected_by_whitelist",
+                    count=len(rejected),
+                    sample=rejected[:5],
+                )
+            node_ids = [nid for nid in node_ids if nid in allowed]
+
         new_ids = [nid for nid in node_ids if nid not in self._collect_nodes]
         if new_ids:
             self._collect_nodes.update(new_ids)
@@ -449,13 +532,17 @@ class OPCUAClient:
             OPC_CONNECTION_STATUS.set(0)
             return False
 
+        client = None  # 预置，便于 except 分支关闭底层连接，避免残留幽灵会话
         try:
             client = AsyncClient(self.endpoint)
             if self.username:
                 client.set_user(self.username)
             if self.password:
                 client.set_password(self.password)
-            client.session_timeout = 60000
+            # 会话超时：原 60000ms(60秒) 过短，位号扩容到 309 个后跨网段订阅负载变高，
+            # 60 秒窗口内一旦续期失手服务器就删会话 → BadSessionIdInvalid → 推送停止。
+            # 放宽到 600000ms(10分钟)，与 asyncua 默认量级(1小时)接近，大幅降低会话被误删概率。
+            client.session_timeout = 600000
 
             await client.connect()
             self._client = client
@@ -508,6 +595,14 @@ class OPCUAClient:
                                retry_after=CONNECT_FAIL_BACKOFF,
                                message=f"连接失败，{CONNECT_FAIL_BACKOFF}秒后重试")
 
+            # 建连后半段失败（如订阅 309 个节点时出错）时底层连接可能已建立：
+            # 必须主动关闭，否则服务器上会残留幽灵会话，累积后触发 Session 满
+            if client is not None:
+                try:
+                    await client.disconnect()
+                except Exception:
+                    pass
+
             self._client = None
             self._subscription = None
             OPC_CONNECTION_STATUS.set(0)
@@ -525,9 +620,13 @@ class OPCUAClient:
         try:
             if self._client:
                 await self._client.disconnect()
-                self._client = None
         except Exception:
             pass
+        finally:
+            # 关键：无论 disconnect 是否成功都必须置空。
+            # 链路已坏时 disconnect 大概率抛异常，若不置空，采集循环会误以为"还连着"
+            # 而永远不走重连分支 —— 表现就是数据不动，只能人工重启。
+            self._client = None
 
         OPC_CONNECTION_STATUS.set(0)
 
@@ -573,7 +672,10 @@ class OPCUAClient:
                 now = time.time()
                 if self._last_push_time > 0:
                     # 已收到过推送，检查是否超时
-                    push_age = now - self._last_push_time
+                    # 取「数据推送」与「活性探测」两者中较新的存活证据：数据静止（值都没变）时
+                    # 服务器只发 keepalive、不触发 datachange 回调，单看 push 时间会误判断链。
+                    last_activity = max(self._last_push_time, self._last_alive_time)
+                    push_age = now - last_activity
                     if push_age > PUSH_TIMEOUT:
                         logger.warning("push_timeout",
                                       push_age=int(push_age),
@@ -627,9 +729,15 @@ class OPCUAClient:
             if self.is_yielded() or self._client is None:
                 continue
 
+            # 链路真断时立刻停写心跳：活性探测连续失败即说明链路不可用，
+            # 此时继续写缓存旧值会把死数据伪装成正常数据（既掩盖故障又污染历史）
+            if self._alive_fail >= ALIVE_FAIL_THRESHOLD:
+                continue
+
             # 推送超时期间不写心跳（说明连接已经异常了）
             if self._last_push_time > 0:
-                push_age = time.time() - self._last_push_time
+                last_activity = max(self._last_push_time, self._last_alive_time)
+                push_age = time.time() - last_activity
                 if push_age > PUSH_TIMEOUT:
                     continue  # 推送已超时，不写心跳
 
@@ -667,6 +775,38 @@ class OPCUAClient:
                 logger.debug("heartbeat_written",
                            nodes=len(heartbeat_batch),
                            interval=HEARTBEAT_INTERVAL)
+
+    async def _alive_probe_loop(self):
+        """
+        活性探测循环：
+        OPC UA 服务器在数据无变化时只发 keepalive，不触发 datachange_notification，
+        因此 _last_push_time 不会更新。若只看推送时间，会把「值确实没变」误判为断链并
+        白白断开重连一次。本循环每 ALIVE_PROBE_INTERVAL 秒读一次 ServerState，
+        成功即证明链路存活并刷新 _last_alive_time；断链判定取两者的较新者。
+        注意：OPC 值真的没变化时（正常静止）心跳照写，保证时间序列连续，这不是假数据。
+        """
+        while self._running:
+            try:
+                await asyncio.sleep(ALIVE_PROBE_INTERVAL)
+            except asyncio.CancelledError:
+                break
+            if not self._running:
+                break
+            if self._client is None:
+                continue
+            try:
+                await self._client.nodes.server_state.read_value()
+                self._last_alive_time = time.time()
+                if self._alive_fail:
+                    logger.info("alive_probe_recovered",
+                               message="活性探测恢复，链路可用")
+                self._alive_fail = 0
+            except Exception as e:
+                self._alive_fail += 1
+                logger.warning("alive_probe_failed",
+                               fail_count=self._alive_fail,
+                               error=str(e)[:120],
+                               message="活性探测失败，链路可能已断开")
 
     # ------------------------------------------------------------------ #
     #  云端实时同步（秒级延迟）                                             #

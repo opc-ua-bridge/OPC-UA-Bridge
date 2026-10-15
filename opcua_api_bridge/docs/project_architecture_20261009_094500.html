@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OPC-UA-Bridge 项目逻辑架构与思维导图</title>
+<style>
+  :root {
+    --bg: #f6f8fa; --card: #ffffff; --border: #d0d7de; --text: #1f2328;
+    --text2: #59636e; --blue: #2563eb; --green: #1a7f37; --orange: #bc4c00;
+    --red: #cf222e; --purple: #8250df; --teal: #0e7490;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font-family: "Microsoft YaHei", "Segoe UI", Arial, sans-serif; line-height: 1.65; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 32px 64px; }
+  h1 { font-size: 26px; margin: 8px 0 4px; }
+  h2 { font-size: 20px; margin: 40px 0 12px; padding-bottom: 8px; border-bottom: 2px solid var(--blue); }
+  h3 { font-size: 16px; margin: 20px 0 8px; }
+  .meta { color: var(--text2); font-size: 13px; margin-bottom: 24px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+          padding: 18px 20px; margin: 14px 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 10px 0; }
+  th, td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; vertical-align: top; }
+  th { background: #eef2f7; font-weight: 600; white-space: nowrap; }
+  code { background: #eff1f3; border-radius: 4px; padding: 1px 6px; font-size: 12.5px;
+         font-family: Consolas, "Courier New", monospace; }
+  .tag { display: inline-block; font-size: 11px; font-weight: 600; border-radius: 10px;
+         padding: 1px 8px; margin-right: 4px; }
+  .tag-b { background: #dbeafe; color: var(--blue); } .tag-g { background: #dafbe1; color: var(--green); }
+  .tag-o { background: #fff1e5; color: var(--orange); } .tag-r { background: #ffebe9; color: var(--red); }
+  .tag-p { background: #f3e8ff; color: var(--purple); }
+  .svg-box { background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+             padding: 10px; margin: 14px 0; overflow-x: auto; }
+  .svg-box svg { display: block; margin: 0 auto; max-width: 100%; }
+  /* 思维导图 */
+  .mindmap { display: flex; justify-content: center; overflow-x: auto; }
+  .mm-root { display: flex; align-items: center; gap: 28px; }
+  .mm-center { background: var(--blue); color: #fff; font-weight: 700; border-radius: 12px;
+               padding: 16px 20px; text-align: center; box-shadow: 0 2px 8px rgba(37,99,235,.25);
+               min-width: 150px; }
+  .mm-center small { display: block; font-weight: 400; font-size: 11px; opacity: .85; margin-top: 4px; }
+  .mm-branches { display: flex; flex-direction: column; gap: 10px; }
+  .mm-branch { display: flex; align-items: flex-start; gap: 14px; position: relative; }
+  .mm-branch::before { content: ""; position: absolute; left: -28px; top: 14px;
+                       width: 28px; height: 2px; background: var(--border); }
+  .mm-node { border-radius: 8px; padding: 5px 12px; font-weight: 600; font-size: 13.5px;
+             color: #fff; white-space: nowrap; margin-top: 4px; }
+  .mm-leaves { display: flex; flex-direction: column; gap: 3px; padding-left: 4px; }
+  .mm-leaf { font-size: 12.5px; color: var(--text); position: relative; padding-left: 16px; }
+  .mm-leaf::before { content: ""; position: absolute; left: 0; top: 9px; width: 10px;
+                     height: 1.5px; background: #c4ccd6; }
+  .c-b { background: var(--blue); } .c-g { background: var(--green); } .c-o { background: var(--orange); }
+  .c-r { background: var(--red); } .c-p { background: var(--purple); } .c-t { background: var(--teal); }
+  .note { background: #fff8e6; border: 1px solid #ecd28f; border-radius: 8px; padding: 10px 14px;
+          font-size: 13px; margin: 12px 0; }
+  ul { margin: 6px 0; padding-left: 22px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>OPC-UA-Bridge 项目逻辑架构与思维导图</h1>
+<div class="meta">生成时间：2026-10-09 09:45 · 项目版本：V1.4（dashboard）/ v7.1.0（client）/ v3.0.0（main）· 本文档基于当前源码逐模块核实</div>
+
+<div class="card">
+<b>项目定位：</b>一座架在「工业 OPC UA 服务器」与「Web 应用」之间的数据桥。
+OPC UA 服务器只允许 1 个会话、不支持 Read/历史读取，本项目通过<b>订阅（Subscription）</b>常驻采集 50 个节点，
+把数据落进本地 SQLite，再以 REST API + Web 看板 + Excel 报表的形式对外提供。
+</div>
+
+<!-- ========== 一、总体逻辑架构图 ========== -->
+<h2>一、总体逻辑架构图</h2>
+<div class="svg-box">
+<svg viewBox="0 0 1100 560" xmlns="http://www.w3.org/2000/svg" font-family="Microsoft YaHei, Arial">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#59636e"/>
+    </marker>
+  </defs>
+
+  <!-- 现场层 -->
+  <rect x="20" y="30" width="200" height="120" rx="10" fill="#fff1e5" stroke="#bc4c00"/>
+  <text x="120" y="52" text-anchor="middle" font-weight="700" fill="#bc4c00">现场层</text>
+  <rect x="40" y="64" width="160" height="70" rx="6" fill="#fff" stroke="#bc4c00"/>
+  <text x="120" y="86" text-anchor="middle" font-size="12" font-weight="600">OPC UA 服务器</text>
+  <text x="120" y="103" text-anchor="middle" font-size="11" fill="#59636e">opc.tcp://***:****</text>
+  <text x="120" y="119" text-anchor="middle" font-size="11" fill="#cf222e">限制：1 会话 / 无 Read / 无历史</text>
+
+  <!-- 桥接层 -->
+  <rect x="290" y="20" width="420" height="520" rx="10" fill="#eef2ff" stroke="#2563eb"/>
+  <text x="500" y="44" text-anchor="middle" font-weight="700" fill="#2563eb">桥接层（Windows 服务 OPCUABridge · uvicorn :8000）</text>
+
+  <rect x="315" y="58" width="370" height="92" rx="8" fill="#fff" stroke="#2563eb"/>
+  <text x="500" y="78" text-anchor="middle" font-weight="600" font-size="13">① OPC UA 订阅客户端 client.py v7.1.0</text>
+  <text x="500" y="96" text-anchor="middle" font-size="11.5" fill="#59636e">asyncua · Subscription 500ms · 50 节点常驻订阅</text>
+  <text x="500" y="113" text-anchor="middle" font-size="11.5" fill="#59636e">TCP 预检 + 分级退避重连（30s / 500s / 1800s）</text>
+  <text x="500" y="130" text-anchor="middle" font-size="11.5" fill="#cf222e">Session 满(BadTooManySessions) → os._exit(2) 人工介入</text>
+
+  <rect x="315" y="166" width="370" height="62" rx="8" fill="#fff" stroke="#8250df"/>
+  <text x="500" y="186" text-anchor="middle" font-weight="600" font-size="13">② 内存缓存 _value_cache + 写缓冲</text>
+  <text x="500" y="204" text-anchor="middle" font-size="11.5" fill="#59636e">推送回调即时更新缓存 · 缓冲批量落库（2s 触发）</text>
+  <text x="500" y="220" text-anchor="middle" font-size="11.5" fill="#59636e">推送数据优先于心跳 · 记录 _last_push_time</text>
+
+  <rect x="315" y="244" width="370" height="68" rx="8" fill="#fff" stroke="#1a7f37"/>
+  <text x="500" y="264" text-anchor="middle" font-weight="600" font-size="13">③ SQLite 历史库 HistoryDB（data/history.db）</text>
+  <text x="500" y="282" text-anchor="middle" font-size="11.5" fill="#59636e">WAL 模式 · 每节点分表 h_xxx · 异步批量写入</text>
+  <text x="500" y="299" text-anchor="middle" font-size="11.5" fill="#59636e">365 天保留自动清理</text>
+
+  <rect x="315" y="328" width="370" height="116" rx="8" fill="#fff" stroke="#0e7490"/>
+  <text x="500" y="348" text-anchor="middle" font-weight="600" font-size="13">④ REST API 服务 main.py v3.0.0（FastAPI）</text>
+  <text x="500" y="366" text-anchor="middle" font-size="11.5" fill="#59636e">JWT 鉴权（HS256，8h 过期，admin 登录签发）</text>
+  <text x="500" y="383" text-anchor="middle" font-size="11.5" fill="#59636e">实时读=只读 _value_cache（绝不新增 OPC 会话）</text>
+  <text x="500" y="400" text-anchor="middle" font-size="11.5" fill="#59636e">历史读=只读 SQLite · Excel 导出</text>
+  <text x="500" y="417" text-anchor="middle" font-size="11.5" fill="#cf222e">/api/v1/nodes 降级：browse 失败 → 返回缓存快照</text>
+  <text x="500" y="434" text-anchor="middle" font-size="11.5" fill="#59636e">健康检查 health.py（缓存新鲜度 120s / 推送超时 300s）</text>
+
+  <rect x="315" y="460" width="370" height="66" rx="8" fill="#fff" stroke="#bc4c00"/>
+  <text x="500" y="480" text-anchor="middle" font-weight="600" font-size="13">⑤ YMT 数字化看板 dashboard.html V1.4</text>
+  <text x="500" y="498" text-anchor="middle" font-size="11.5" fill="#59636e">50 卡片（FIT/FIQ/IIAS + ERR）· 0.5s 递归轮询</text>
+  <text x="500" y="515" text-anchor="middle" font-size="11.5" fill="#59636e">历史查询 / Excel 导出 / 卡片弹窗趋势图</text>
+
+  <!-- 报表层 -->
+  <rect x="20" y="240" width="200" height="300" rx="10" fill="#dafbe1" stroke="#1a7f37"/>
+  <text x="120" y="262" text-anchor="middle" font-weight="700" fill="#1a7f37">报表层</text>
+  <text x="120" y="280" text-anchor="middle" font-size="11.5" fill="#59636e">服务 OPCUAScheduler</text>
+  <rect x="40" y="294" width="160" height="120" rx="6" fill="#fff" stroke="#1a7f37"/>
+  <text x="120" y="314" text-anchor="middle" font-size="12" font-weight="600">调度器 scheduler.py</text>
+  <text x="120" y="332" text-anchor="middle" font-size="11" fill="#59636e">每 1 分钟直读 SQLite</text>
+  <text x="120" y="349" text-anchor="middle" font-size="11" fill="#59636e">（不依赖 HTTP API，</text>
+  <text x="120" y="364" text-anchor="middle" font-size="11" fill="#59636e">桥接器挂了报表照常）</text>
+  <text x="120" y="383" text-anchor="middle" font-size="11" fill="#59636e">重试 3 次 · 告警 alert.log</text>
+  <text x="120" y="400" text-anchor="middle" font-size="11" fill="#59636e">启动时 API 预热订阅</text>
+  <rect x="40" y="426" width="160" height="96" rx="6" fill="#fff" stroke="#1a7f37"/>
+  <text x="120" y="446" text-anchor="middle" font-size="12" font-weight="600">Excel 报表 excel_report.py</text>
+  <text x="120" y="464" text-anchor="middle" font-size="11" fill="#59636e">追加式 · 时间桶对齐</text>
+  <text x="120" y="481" text-anchor="middle" font-size="11" fill="#59636e">时间戳精确到秒</text>
+  <text x="120" y="498" text-anchor="middle" font-size="11" fill="#59636e">数值保留 2 位小数</text>
+
+  <!-- 访问层 -->
+  <rect x="760" y="30" width="320" height="230" rx="10" fill="#f3e8ff" stroke="#8250df"/>
+  <text x="920" y="52" text-anchor="middle" font-weight="700" fill="#8250df">访问层</text>
+  <rect x="780" y="66" width="280" height="52" rx="6" fill="#fff" stroke="#8250df"/>
+  <text x="920" y="86" text-anchor="middle" font-size="12" font-weight="600">本地浏览器 localhost:8000</text>
+  <text x="920" y="103" text-anchor="middle" font-size="11" fill="#59636e">HTTP 直连 · 无需互联网</text>
+  <rect x="780" y="128" width="280" height="56" rx="6" fill="#fff" stroke="#8250df"/>
+  <text x="920" y="148" text-anchor="middle" font-size="12" font-weight="600">远程浏览器（Tailscale Serve）</text>
+  <text x="920" y="165" text-anchor="middle" font-size="11" fill="#59636e">https://<域名> → :8000</text>
+  <text x="920" y="180" text-anchor="middle" font-size="11" fill="#59636e">仅同 Tailnet 设备可达</text>
+  <rect x="780" y="196" width="280" height="52" rx="6" fill="#fff" stroke="#8250df"/>
+  <text x="920" y="216" text-anchor="middle" font-size="12" font-weight="600">Node-RED :1880（独立副本）</text>
+  <text x="920" y="233" text-anchor="middle" font-size="11" fill="#59636e">~/.node-red/dashboard.html（手动同步）</text>
+
+  <!-- 运维层 -->
+  <rect x="760" y="290" width="320" height="240" rx="10" fill="#ffebe9" stroke="#cf222e"/>
+  <text x="920" y="312" text-anchor="middle" font-weight="700" fill="#cf222e">部署运维层</text>
+  <text x="920" y="336" text-anchor="middle" font-size="12" font-weight="600">NSSM 双服务（AUTO_START）</text>
+  <text x="920" y="355" text-anchor="middle" font-size="11" fill="#59636e">OPCUABridge（uvicorn :8000）</text>
+  <text x="920" y="372" text-anchor="middle" font-size="11" fill="#59636e">OPCUAScheduler（scheduler.py）</text>
+  <text x="920" y="396" text-anchor="middle" font-size="12" font-weight="600">退出码恢复策略</text>
+  <text x="920" y="415" text-anchor="middle" font-size="11" fill="#59636e">0=不重启 · 1=重启 · 2=不重启（人工排查）</text>
+  <text x="920" y="440" text-anchor="middle" font-size="12" font-weight="600">网络基础设施</text>
+  <text x="920" y="459" text-anchor="middle" font-size="11" fill="#59636e">静态路由 ***/24 → 192.168.10.1</text>
+  <text x="920" y="476" text-anchor="middle" font-size="11" fill="#59636e">防火墙规则 TCP 8000 入站放行</text>
+  <text x="920" y="493" text-anchor="middle" font-size="11" fill="#59636e">Tailscale 组网（<IP>）</text>
+  <text x="920" y="510" text-anchor="middle" font-size="11" fill="#59636e">Git 仓库 github.com/<维护者账号>/OPC-UA-Bridge</text>
+
+  <!-- 箭头 -->
+  <line x1="220" y1="94" x2="290" y2="94" stroke="#59636e" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="255" y="86" text-anchor="middle" font-size="10.5" fill="#59636e">订阅推送</text>
+  <line x1="220" y1="390" x2="290" y2="390" stroke="#59636e" stroke-width="2" stroke-dasharray="5,4" marker-end="url(#arr)"/>
+  <text x="255" y="382" text-anchor="middle" font-size="10.5" fill="#59636e">直读 SQLite</text>
+  <line x1="710" y1="492" x2="760" y2="492" stroke="#59636e" stroke-width="2" marker-end="url(#arr)"/>
+  <line x1="710" y1="145" x2="760" y2="145" stroke="#59636e" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="735" y="137" text-anchor="middle" font-size="10.5" fill="#59636e">HTTP(S)</text>
+</svg>
+</div>
+
+<!-- ========== 二、核心数据流 ========== -->
+<h2>二、核心数据流（三条链路，职责完全解耦）</h2>
+<div class="svg-box">
+<svg viewBox="0 0 1100 330" xmlns="http://www.w3.org/2000/svg" font-family="Microsoft YaHei, Arial">
+  <defs>
+    <marker id="arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#59636e"/>
+    </marker>
+  </defs>
+  <!-- 链路A -->
+  <text x="30" y="28" font-weight="700" font-size="13" fill="#2563eb">链路 A：采集落库（全自动，后台）</text>
+  <g font-size="12">
+    <rect x="30" y="42" width="150" height="52" rx="8" fill="#fff" stroke="#bc4c00"/>
+    <text x="105" y="63" text-anchor="middle" font-weight="600">OPC UA 服务器</text>
+    <text x="105" y="80" text-anchor="middle" fill="#59636e" font-size="11">值变化即推送</text>
+    <line x1="180" y1="68" x2="228" y2="68" stroke="#59636e" stroke-width="2" marker-end="url(#arr2)"/>
+    <text x="204" y="60" text-anchor="middle" font-size="10.5" fill="#59636e">500ms</text>
+    <rect x="232" y="42" width="150" height="52" rx="8" fill="#fff" stroke="#2563eb"/>
+    <text x="307" y="63" text-anchor="middle" font-weight="600">datachange 回调</text>
+    <text x="307" y="80" text-anchor="middle" fill="#59636e" font-size="11">立即更新内存缓存</text>
+    <line x1="382" y1="68" x2="430" y2="68" stroke="#59636e" stroke-width="2" marker-end="url(#arr2)"/>
+    <text x="406" y="60" text-anchor="middle" font-size="10.5" fill="#59636e">入写缓冲</text>
+    <rect x="434" y="42" width="150" height="52" rx="8" fill="#fff" stroke="#2563eb"/>
+    <text x="509" y="63" text-anchor="middle" font-weight="600">flush 循环</text>
+    <text x="509" y="80" text-anchor="middle" fill="#59636e" font-size="11">每 2s 批量落库</text>
+    <line x1="584" y1="68" x2="632" y2="68" stroke="#59636e" stroke-width="2" marker-end="url(#arr2)"/>
+    <rect x="636" y="42" width="150" height="52" rx="8" fill="#fff" stroke="#1a7f37"/>
+    <text x="711" y="63" text-anchor="middle" font-weight="600">SQLite history.db</text>
+    <text x="711" y="80" text-anchor="middle" fill="#59636e" font-size="11">按节点分表 · WAL</text>
+  </g>
+  <!-- 链路B -->
+  <text x="30" y="138" font-weight="700" font-size="13" fill="#0e7490">链路 B：实时看板（读内存缓存，绝不新增 OPC 会话）</text>
+  <g font-size="12">
+    <rect x="30" y="152" width="150" height="52" rx="8" fill="#fff" stroke="#0e7490"/>
+    <text x="105" y="173" text-anchor="middle" font-weight="600">浏览器看板</text>
+    <text x="105" y="190" text-anchor="middle" fill="#59636e" font-size="11">递归轮询 0.5s</text>
+    <line x1="180" y1="178" x2="228" y2="178" stroke="#59636e" stroke-width="2" marker-end="url(#arr2)"/>
+    <text x="204" y="170" text-anchor="middle" font-size="10.5" fill="#59636e">batch-read + JWT</text>
+    <rect x="232" y="152" width="150" height="52" rx="8" fill="#fff" stroke="#0e7490"/>
+    <text x="307" y="173" text-anchor="middle" font-weight="600">FastAPI 实时接口</text>
+    <text x="307" y="190" text-anchor="middle" fill="#59636e" font-size="11">/api/v1/nodes/batch-read</text>
+    <line x1="382" y1="178" x2="430" y2="178" stroke="#59636e" stroke-width="2" marker-end="url(#arr2)"/>
+    <rect x="434" y="152" width="150" height="52" rx="8" fill="#fff" stroke="#8250df"/>
+    <text x="509" y="173" text-anchor="middle" font-weight="600">_value_cache</text>
+    <text x="509" y="190" text-anchor="middle" fill="#59636e" font-size="11">内存快照（最新值）</text>
+    <line x1="584" y1="178" x2="632" y2="178" stroke="#59636e" stroke-width="2" marker-end="url(#arr2)"/>
+    <rect x="636" y="152" width="150" height="52" rx="8" fill="#fff" stroke="#0e7490"/>
+    <text x="711" y="173" text-anchor="middle" font-weight="600">渲染 50 卡片</text>
+    <text x="711" y="190" text-anchor="middle" fill="#59636e" font-size="11">Good/Bad 状态着色</text>
+    <text x="850" y="182" font-size="11.5" fill="#59636e">↑ 与 SQLite / OPC 无关，桥接器断网也能读缓存旧值</text>
+  </g>
+  <!-- 链路C -->
+  <text x="30" y="248" font-weight="700" font-size="13" fill="#1a7f37">链路 C：报表 + 历史查询（读 SQLite，与桥接器进程解耦）</text>
+  <g font-size="12">
+    <rect x="30" y="262" width="150" height="52" rx="8" fill="#fff" stroke="#1a7f37"/>
+    <text x="105" y="283" text-anchor="middle" font-weight="600">调度器 / 历史查询</text>
+    <text x="105" y="300" text-anchor="middle" fill="#59636e" font-size="11">每 1 min · interval=0 全量</text>
+    <line x1="180" y1="288" x2="228" y2="288" stroke="#59636e" stroke-width="2" marker-end="url(#arr2)"/>
+    <rect x="232" y="262" width="150" height="52" rx="8" fill="#fff" stroke="#1a7f37"/>
+    <text x="307" y="283" text-anchor="middle" font-weight="600">SQLite history.db</text>
+    <text x="307" y="300" text-anchor="middle" fill="#59636e" font-size="11">唯一历史事实源</text>
+    <line x1="382" y1="288" x2="430" y2="288" stroke="#59636e" stroke-width="2" marker-end="url(#arr2)"/>
+    <rect x="434" y="262" width="150" height="52" rx="8" fill="#fff" stroke="#1a7f37"/>
+    <text x="509" y="283" text-anchor="middle" font-weight="600">Excel 报表 / 导出</text>
+    <text x="509" y="300" text-anchor="middle" fill="#59636e" font-size="11">时间桶对齐取值</text>
+  </g>
+</svg>
+</div>
+<div class="note"><b>关键设计推论：</b>断连时段 SQLite 就是空白——桥接器只订阅实时、不做历史回读，缺口无法事后补全。
+导出数据 = 桥接器成功落库的部分，与“OPC 服务器全量历史”之差 = 断连缺口。网速慢只会增加延迟或造成会话断开，不会丢半行数据。</div>
+
+<!-- ========== 三、重连状态机 ========== -->
+<h2>三、重连机制与状态机（client.py v7.1.0）</h2>
+<div class="svg-box">
+<svg viewBox="0 0 1100 320" xmlns="http://www.w3.org/2000/svg" font-family="Microsoft YaHei, Arial">
+  <defs>
+    <marker id="arr3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#59636e"/>
+    </marker>
+  </defs>
+  <rect x="30" y="130" width="150" height="56" rx="26" fill="#eef2f7" stroke="#59636e" stroke-width="2"/>
+  <text x="105" y="154" text-anchor="middle" font-size="13" font-weight="600">启动 / 重启</text>
+  <text x="105" y="171" text-anchor="middle" font-size="11" fill="#59636e">TCP 端口预检</text>
+
+  <rect x="250" y="40" width="170" height="56" rx="26" fill="#dafbe1" stroke="#1a7f37" stroke-width="2"/>
+  <text x="335" y="64" text-anchor="middle" font-size="13" font-weight="600">连接成功</text>
+  <text x="335" y="81" text-anchor="middle" font-size="11" fill="#59636e">建订阅 500ms · 订阅 50 节点</text>
+
+  <rect x="250" y="130" width="170" height="56" rx="26" fill="#fff8e6" stroke="#bc4c00" stroke-width="2"/>
+  <text x="335" y="154" text-anchor="middle" font-size="13" font-weight="600">网络错误</text>
+  <text x="335" y="171" text-anchor="middle" font-size="11" fill="#59636e">WinError 1232 等 → 退避 30s</text>
+
+  <rect x="250" y="220" width="170" height="56" rx="26" fill="#ffebe9" stroke="#cf222e" stroke-width="2"/>
+  <text x="335" y="244" text-anchor="middle" font-size="13" font-weight="600">协议失败</text>
+  <text x="335" y="261" text-anchor="middle" font-size="11" fill="#59636e">退避 1800s</text>
+
+  <rect x="490" y="40" width="170" height="56" rx="26" fill="#dafbe1" stroke="#1a7f37" stroke-width="2"/>
+  <text x="575" y="64" text-anchor="middle" font-size="13" font-weight="600">active（采集正常）</text>
+  <text x="575" y="81" text-anchor="middle" font-size="11" fill="#59636e">首推宽限 15s 后进入</text>
+
+  <rect x="490" y="130" width="170" height="56" rx="26" fill="#ffebe9" stroke="#cf222e" stroke-width="2"/>
+  <text x="575" y="154" text-anchor="middle" font-size="13" font-weight="600">push_timeout</text>
+  <text x="575" y="171" text-anchor="middle" font-size="11" fill="#59636e">300s 无推送 → 判定断连</text>
+
+  <rect x="740" y="40" width="170" height="56" rx="26" fill="#f3e8ff" stroke="#8250df" stroke-width="2"/>
+  <text x="825" y="64" text-anchor="middle" font-size="13" font-weight="600">重连（500s 退避）</text>
+  <text x="825" y="81" text-anchor="middle" font-size="11" fill="#59636e">推流失败 / 超时后重建订阅</text>
+
+  <rect x="740" y="150" width="170" height="66" rx="12" fill="#3b3f46" stroke="#1f2328" stroke-width="2"/>
+  <text x="825" y="174" text-anchor="middle" font-size="13" font-weight="600" fill="#fff">Session 已满（致命）</text>
+  <text x="825" y="191" text-anchor="middle" font-size="11" fill="#e6edf3">BadTooManySessions</text>
+  <text x="825" y="207" text-anchor="middle" font-size="11" fill="#e6edf3">os._exit(2) · NSSM 不重启 · 人工介入</text>
+
+  <line x1="180" y1="140" x2="250" y2="70" stroke="#59636e" stroke-width="2" marker-end="url(#arr3)"/>
+  <line x1="180" y1="158" x2="250" y2="158" stroke="#59636e" stroke-width="2" marker-end="url(#arr3)"/>
+  <line x1="180" y1="176" x2="250" y2="245" stroke="#59636e" stroke-width="2" marker-end="url(#arr3)"/>
+  <line x1="420" y1="68" x2="490" y2="68" stroke="#59636e" stroke-width="2" marker-end="url(#arr3)"/>
+  <line x1="575" y1="96" x2="575" y2="130" stroke="#59636e" stroke-width="2" marker-end="url(#arr3)"/>
+  <line x1="660" y1="158" x2="740" y2="80" stroke="#59636e" stroke-width="2" marker-end="url(#arr3)"/>
+  <path d="M 335 96 L 335 130" stroke="#59636e" stroke-width="2" marker-end="url(#arr3)" fill="none"/>
+  <text x="345" y="115" font-size="10.5" fill="#59636e">重试</text>
+  <path d="M 910 68 Q 970 68 975 120 Q 970 250 200 250" stroke="#59636e" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#arr3)" fill="none"/>
+  <text x="960" y="300" font-size="10.5" fill="#59636e">重连成功后回到“启动”流程（TCP 预检 → 建订阅）</text>
+  <line x1="420" y1="180" x2="500" y2="150" stroke="#59636e" stroke-width="1.5" stroke-dasharray="4,4" marker-end="url(#arr3)"/>
+  <text x="430" y="170" font-size="10.5" fill="#59636e">会话被挤</text>
+  <line x1="660" y1="80" x2="740" y2="150" stroke="#59636e" stroke-width="1.5" stroke-dasharray="4,4" marker-end="url(#arr3)"/>
+  <text x="668" y="118" font-size="10.5" fill="#59636e">连接时 Session 满</text>
+</svg>
+</div>
+
+<h3>退避矩阵与关键常量</h3>
+<table>
+<tr><th>场景</th><th>判定条件</th><th>动作</th><th>常量值</th></tr>
+<tr><td>网络不可达（瞬断）</td><td>TCP 预检失败 / WinError 1232</td><td>短退避重试</td><td><code>NETWORK_UNREACHABLE_BACKOFF = 30s</code></td></tr>
+<tr><td>协议失败</td><td>连接握手失败（非网络原因）</td><td>长退避</td><td><code>CONNECT_FAIL_BACKOFF = 1800s</code></td></tr>
+<tr><td>推送超时</td><td>300s 未收到 datachange</td><td>判定断连，重建订阅</td><td><code>PUSH_TIMEOUT = 300s</code>，退避 <code>PUSH_FAIL_BACKOFF = 500s</code></td></tr>
+<tr><td>首推宽限</td><td>连接建立后等待首条推送</td><td>宽限期内不算故障</td><td><code>INITIAL_GRACE = 15s</code></td></tr>
+<tr><td>Session 已满</td><td>BadTooManySessions</td><td>退出码 2 终止，NSSM 不重启</td><td>人工排查后手动重启</td></tr>
+<tr><td>会话超时</td><td>OPC UA session</td><td>—</td><td><code>session_timeout = 60000ms</code></td></tr>
+</table>
+
+<!-- ========== 四、思维导图 ========== -->
+<h2>四、项目思维导图</h2>
+<div class="card">
+<div class="mindmap">
+  <div class="mm-root">
+    <div class="mm-center">OPC-UA-Bridge<div><small>工业数据桥 · V1.4</small></div></div>
+    <div class="mm-branches">
+
+      <div class="mm-branch">
+        <div class="mm-node c-b">数据采集（桥接层）</div>
+        <div class="mm-leaves">
+          <div class="mm-leaf">asyncua 订阅客户端（client.py v7.1.0）</div>
+          <div class="mm-leaf">Subscription 500ms 推送 · 50 节点</div>
+          <div class="mm-leaf">节点：FIT×10 PV + FIQ×10 OUT + ERR×20 + IIAS×10 PV</div>
+          <div class="mm-leaf">单会话限制：禁用 Read / 历史，只订阅</div>
+          <div class="mm-leaf">内存缓存 _value_cache + 心跳（10s）防死值</div>
+          <div class="mm-leaf">分级退避重连：30s / 500s / 1800s</div>
+          <div class="mm-leaf">推送超时 300s 判定断连</div>
+          <div class="mm-leaf">Session 满 → 退出码 2 · 人工介入</div>
+        </div>
+      </div>
+
+      <div class="mm-branch">
+        <div class="mm-node c-g">历史存储</div>
+        <div class="mm-leaves">
+          <div class="mm-leaf">SQLite data/history.db（WAL 模式）</div>
+          <div class="mm-leaf">每节点分表 h_ns_eq_1_sc_…（50 张表）</div>
+          <div class="mm-leaf">写缓冲批量落库（2s 触发）</div>
+          <div class="mm-leaf">365 天保留自动清理</div>
+          <div class="mm-leaf">唯一历史事实源（报表/查询都读它）</div>
+        </div>
+      </div>
+
+      <div class="mm-branch">
+        <div class="mm-node c-p">API 服务（main.py v3.0.0）</div>
+        <div class="mm-leaves">
+          <div class="mm-leaf">FastAPI + uvicorn :8000</div>
+          <div class="mm-leaf">JWT 鉴权 HS256（8h 过期）· admin 登录</div>
+          <div class="mm-leaf">实时读 = 只读内存缓存（绝不新增 OPC 会话）</div>
+          <div class="mm-leaf">历史读 = 只读 SQLite · 采样/全量（interval=0）</div>
+          <div class="mm-leaf">Excel 导出（时间桶对齐，取离桶起点最近的值）</div>
+          <div class="mm-leaf">/api/v1/nodes 降级：browse 失败 → 缓存快照</div>
+          <div class="mm-leaf">/health：缓存新鲜度 120s · 推送年龄 · 采集状态</div>
+        </div>
+      </div>
+
+      <div class="mm-branch">
+        <div class="mm-node c-o">前端看板（V1.4 冻结）</div>
+        <div class="mm-leaves">
+          <div class="mm-leaf">YMT 数字化看板 · 50 卡片三色系</div>
+          <div class="mm-leaf">登录鉴权（JWT，localStorage）</div>
+          <div class="mm-leaf">0.5s 递归 setTimeout 轮询（防重叠）</div>
+          <div class="mm-leaf">历史查询 + Excel 导出（WPS 风格选择器）</div>
+          <div class="mm-leaf">卡片弹窗：实时图 + 历史图 + CSV 导出</div>
+          <div class="mm-leaf">⚠ Chart.js 走公网 CDN → 断网打不开（V1.5 待修）</div>
+          <div class="mm-leaf">Node-RED 独立副本需手动同步</div>
+        </div>
+      </div>
+
+      <div class="mm-branch">
+        <div class="mm-node c-g">报表系统</div>
+        <div class="mm-leaves">
+          <div class="mm-leaf">OPCUAScheduler（每 1 分钟）</div>
+          <div class="mm-leaf">直读 SQLite（桥接器挂了照常）</div>
+          <div class="mm-leaf">Excel 追加式 · 时间桶对齐</div>
+          <div class="mm-leaf">时间戳到秒 · 数值 2 位小数 · 表头带单位</div>
+          <div class="mm-leaf">启动时 API 预热订阅（新增节点必须）</div>
+          <div class="mm-leaf">重试 3 次 · 连续失败写 alert.log</div>
+          <div class="mm-leaf">电机预测维护报告脚本（scripts/，V4.7）</div>
+        </div>
+      </div>
+
+      <div class="mm-branch">
+        <div class="mm-node c-r">部署运维</div>
+        <div class="mm-leaves">
+          <div class="mm-leaf">NSSM 双服务 AUTO_START</div>
+          <div class="mm-leaf">退出码策略：0/2 不重启，1 重启</div>
+          <div class="mm-leaf">静态路由 ***/24 → 192.168.10.1</div>
+          <div class="mm-leaf">防火墙 TCP 8000 入站</div>
+          <div class="mm-leaf">Tailscale Serve HTTPS（同 Tailnet 可访问）</div>
+          <div class="mm-leaf">Git：github.com/<维护者账号>/OPC-UA-Bridge</div>
+          <div class="mm-leaf">冻结版 V1.4（ef0e88f）· 新改动走 V1.5</div>
+        </div>
+      </div>
+
+      <div class="mm-branch">
+        <div class="mm-node c-t">可靠性设计</div>
+        <div class="mm-leaves">
+          <div class="mm-leaf">三层数据通路解耦（采集/看板/报表互不影响）</div>
+          <div class="mm-leaf">单会话保护：API 只读缓存，不建第二会话</div>
+          <div class="mm-leaf">死值 vs 断连：推送超时 + 缓存新鲜度双判据</div>
+          <div class="mm-leaf">降级策略：nodes 接口 → 缓存快照</div>
+          <div class="mm-leaf">断连缺口不可补（只订阅，无历史回读）</div>
+          <div class="mm-leaf">数据不丢半行（TCP 确认制，要么整段要么缺口）</div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+</div>
+
+<!-- ========== 五、模块清单 ========== -->
+<h2>五、模块清单</h2>
+<table>
+<tr><th>模块</th><th>文件</th><th>版本</th><th>职责</th></tr>
+<tr><td>OPC UA 客户端</td><td><code>src/opcua_client/client.py</code></td><td>v7.1.0</td><td>订阅采集、内存缓存、写缓冲、分级退避重连、推送超时检测、心跳防死值</td></tr>
+<tr><td>API 主应用</td><td><code>src/api/main.py</code></td><td>v3.0.0</td><td>FastAPI 路由、JWT 鉴权、实时/历史接口、Excel 导出、看板托管、降级策略</td></tr>
+<tr><td>健康检查</td><td><code>src/monitoring/health.py</code></td><td>v3.0.0</td><td>采集状态 + 缓存新鲜度（120s）+ 推送年龄（300s）三判据</td></tr>
+<tr><td>历史存储</td><td><code>src/storage/__init__.py</code></td><td>—</td><td>aiosqlite 异步写入、按节点分表、WAL、365 天清理</td></tr>
+<tr><td>配置</td><td><code>src/config/settings.py</code></td><td>v1.0.0</td><td>pydantic-settings，环境变量/.env</td></tr>
+<tr><td>看板</td><td><code>dashboard.html</code></td><td>V1.4（冻结）</td><td>实时卡片、历史查询、导出、登录、弹窗趋势图</td></tr>
+<tr><td>调度器</td><td><code>reporter/scheduler.py</code></td><td>—</td><td>每分钟直读 SQLite 写 Excel，容错重试、告警、预热订阅</td></tr>
+<tr><td>报表生成</td><td><code>reporter/excel_report.py</code></td><td>—</td><td>追加式 Excel，时间桶对齐</td></tr>
+<tr><td>报表配置</td><td><code>reporter/config.py</code></td><td>—</td><td>50 个节点权威清单（REPORT_NODES）</td></tr>
+<tr><td>预测维护脚本</td><td><code>scripts/motor_predictive_maintenance_report_v2.py</code> 等</td><td>V4.7</td><td>电机电流退化趋势/样本熵分析，生成 HTML 报告</td></tr>
+</table>
+
+<h2>六、API 端点清单</h2>
+<table>
+<tr><th>端点</th><th>方法</th><th>鉴权</th><th>数据源</th><th>说明</th></tr>
+<tr><td><code>/</code></td><td>GET</td><td>否</td><td>—</td><td>307 重定向到 /dashboard</td></tr>
+<tr><td><code>/health</code></td><td>GET</td><td>否</td><td>内存</td><td>健康检查：采集状态/缓存新鲜度/推送年龄</td></tr>
+<tr><td><code>/api/v1/auth/login</code></td><td>POST</td><td>否</td><td>—</td><td>账号密码登录，签发 JWT（8h）</td></tr>
+<tr><td><code>/api/v1/nodes</code></td><td>GET</td><td>JWT</td><td>OPC（降级→缓存）</td><td>节点浏览；browse 失败降级返回 _value_cache 快照</td></tr>
+<tr><td><code>/api/v1/nodes/{id}/value</code></td><td>GET</td><td>JWT</td><td>内存缓存</td><td>单节点实时值</td></tr>
+<tr><td><code>/api/v1/nodes/batch-read</code></td><td>POST</td><td>JWT</td><td>内存缓存</td><td>批量实时值（看板轮询用）</td></tr>
+<tr><td><code>/api/v1/cache/stats</code></td><td>GET</td><td>JWT</td><td>内存</td><td>缓存统计</td></tr>
+<tr><td><code>/api/v1/nodes/{id}/history</code></td><td>GET</td><td>JWT</td><td>SQLite</td><td>单节点历史</td></tr>
+<tr><td><code>/api/v1/history/query</code></td><td>POST</td><td>JWT</td><td>SQLite</td><td>批量历史查询，interval_seconds=0 为全量原始数据</td></tr>
+<tr><td><code>/api/v1/history/export</code></td><td>POST</td><td>JWT</td><td>SQLite</td><td>Excel 导出（表头带单位，时间桶对齐）</td></tr>
+<tr><td><code>/dashboard</code></td><td>GET</td><td>否（页面内 JWT）</td><td>—</td><td>看板页面，Cache-Control: no-store</td></tr>
+<tr><td><code>/metrics</code></td><td>GET</td><td>否</td><td>内存</td><td>Prometheus 指标</td></tr>
+</table>
+
+<div class="note"><b>版本状态：</b>当前生效版 V1.4（Git <code>ef0e88f</code>，冻结，禁止直接修改）。
+已知待办：V1.5 将 Chart.js 从公网 CDN 改为本地托管，解决断网时看板打不开的问题（方案已确认，未实施）。
+冻结留档：<code>dashboard_v1.3.html</code> / <code>main_v1.3.py</code>；测试版 <code>dashboard_test~test5.html</code> / <code>main1.py</code> 保留。</div>
+
+</div>
+</body>
+</html>
