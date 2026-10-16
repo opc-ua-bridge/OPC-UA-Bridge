@@ -131,6 +131,35 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; b
 .loading { text-align: center; padding: 40px; color: var(--text2); }
 .toast { position: fixed; bottom: 24px; right: 24px; background: var(--accent); color: #fff; padding: 10px 20px; border-radius: 8px; font-size: 13px; z-index: 999; animation: fadein .3s; }
 @keyframes fadein { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+/* 账号弹窗（用户管理 / 账号设置），与位号详情弹窗样式分开，避免互相覆盖 */
+.acct-overlay { display: none; position: fixed; inset: 0; z-index: 300; background: rgba(0,0,0,0.7); justify-content: center; align-items: center; }
+.acct-overlay.open { display: flex; }
+.acct-box { background: var(--card); border: 1px solid var(--border); border-radius: 12px; width: 94vw; max-width: 760px; max-height: 92vh; display: flex; flex-direction: column; overflow: hidden; }
+.acct-box.narrow { max-width: 460px; }
+.acct-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+.acct-head h3 { font-size: 15px; color: var(--accent); margin: 0; }
+.acct-body { padding: 18px 20px; overflow-y: auto; }
+.acct-label { display: block; font-size: 12px; color: var(--text2); margin-bottom: 4px; }
+.acct-input { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 13px; outline: none; margin-bottom: 12px; box-sizing: border-box; }
+.acct-input:focus { border-color: var(--accent); }
+.acct-note { font-size: 11px; color: var(--text2); line-height: 1.7; margin-bottom: 12px; }
+.acct-sec { font-size: 12px; color: var(--accent); font-weight: 600; margin: 16px 0 8px; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+.acct-err { color: var(--red); font-size: 12px; min-height: 18px; }
+table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+.acct-tbl th { text-align: left; color: var(--text2); font-weight: 500; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.acct-tbl td { padding: 6px 8px; border-bottom: 1px solid var(--border); color: var(--text); white-space: nowrap; }
+.acct-tbl td.act { white-space: nowrap; }
+.acct-mini { background: var(--bg); border: 1px solid var(--border); border-radius: 5px; color: var(--text2); font-size: 11px; padding: 3px 8px; cursor: pointer; margin-left: 4px; }
+.acct-mini:hover { color: var(--text); border-color: var(--accent); }
+.acct-mini.danger:hover { color: var(--red); border-color: var(--red); }
+.badge { display: inline-block; font-size: 10px; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--border); color: var(--text2); }
+.badge.admin { color: var(--orange); border-color: var(--orange); }
+.badge.on { color: var(--green); border-color: var(--green); }
+.badge.off { color: var(--red); border-color: var(--red); }
+#acctQr { display: block; margin: 10px auto; background: #fff; padding: 10px; border-radius: 8px; width: 190px; height: 190px; }
+.acct-otpauth { font-size: 10px; color: var(--text2); word-break: break-all; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px; margin-top: 8px; }
+.hdr-btn { background: var(--bg); color: var(--text2); border: 1px solid var(--border); border-radius: 6px; padding: 5px 11px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.hdr-btn:hover { color: var(--text); border-color: var(--accent); }
 /* 登录遮罩 */
 .login-overlay { position: fixed; inset: 0; background: var(--bg); z-index: 9999; display: flex; align-items: center; justify-content: center; }
 .login-overlay.hidden { display: none; }
@@ -167,11 +196,105 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; b
   </div>
 </div>
 
+<!-- 账号设置弹窗（所有登录用户） -->
+<div class="acct-overlay" id="acctSelfOverlay">
+  <div class="acct-box narrow">
+    <div class="acct-head">
+      <h3>账号设置</h3>
+      <button class="modal-close" onclick="closeAcct('acctSelfOverlay')" title="关闭">×</button>
+    </div>
+    <div class="acct-body">
+      <div class="acct-note" id="acctSelfInfo">加载中...</div>
+
+      <div id="acctPwWarn" style="display:none;color:var(--orange);font-size:12px;margin-bottom:10px;line-height:1.6">
+        管理员已为你重置密码，建议立即修改为自己的密码。
+      </div>
+
+      <div class="acct-sec">修改密码</div>
+      <label class="acct-label" for="acctOldPw">当前密码</label>
+      <input class="acct-input" type="password" id="acctOldPw" autocomplete="current-password">
+      <label class="acct-label" for="acctNewPw">新密码（至少 6 位）</label>
+      <input class="acct-input" type="password" id="acctNewPw" autocomplete="new-password">
+      <label class="acct-label" for="acctNewPw2">确认新密码</label>
+      <input class="acct-input" type="password" id="acctNewPw2" autocomplete="new-password">
+      <button class="btn btn-outline" onclick="submitChangePw()">修改密码</button>
+
+      <div class="acct-sec">动态口令（手机认证器）</div>
+
+      <!-- 已绑定 -->
+      <div id="totpBoundView" style="display:none">
+        <div style="font-size:12px;color:var(--green);margin-bottom:10px">已绑定。登录时需额外输入手机上的 6 位动态码。</div>
+        <label class="acct-label" for="totpUnbindPw">本人密码（解绑需验证）</label>
+        <input class="acct-input" type="password" id="totpUnbindPw" autocomplete="current-password">
+        <button class="btn btn-outline" onclick="submitTotpUnbind()">解绑动态口令</button>
+      </div>
+
+      <!-- 未绑定 -->
+      <div id="totpUnboundView">
+        <div class="acct-note">
+          绑定后，登录看板要在密码之外再输入手机上的 6 位动态码（每 30 秒变一次）。
+          手机认证器任选其一：Microsoft Authenticator、Google Authenticator、腾讯令牌、华为云等。
+        </div>
+        <label class="acct-label" for="totpBindPw">本人密码（验证身份后才显示二维码）</label>
+        <input class="acct-input" type="password" id="totpBindPw" autocomplete="current-password">
+        <button class="btn btn-outline" onclick="submitTotpBind()">生成绑定二维码</button>
+
+        <div id="totpQrArea" style="display:none;margin-top:14px">
+          <div class="acct-note">① 用手机认证器扫描下面二维码 → ② 把手机上显示的 6 位数字填到下面 → ③ 点确认绑定。</div>
+          <img id="acctQr" alt="动态口令绑定二维码">
+          <div class="acct-otpauth" id="acctOtpauth"></div>
+          <input type="hidden" id="acctPendingSecret">
+          <label class="acct-label" style="margin-top:12px" for="acctTotpCode">手机上的 6 位数字</label>
+          <input class="acct-input" type="text" id="acctTotpCode" inputmode="numeric" maxlength="6" placeholder="6 位数字" autocomplete="one-time-code">
+          <button class="btn" onclick="submitTotpConfirm()">确认绑定</button>
+        </div>
+      </div>
+
+      <div class="acct-err" id="acctSelfErr" style="margin-top:12px"></div>
+    </div>
+  </div>
+</div>
+
+<!-- 用户管理弹窗（仅管理员） -->
+<div class="acct-overlay" id="userMgmtOverlay">
+  <div class="acct-box">
+    <div class="acct-head">
+      <h3>用户管理</h3>
+      <button class="modal-close" onclick="closeAcct('userMgmtOverlay')" title="关闭">×</button>
+    </div>
+    <div class="acct-body">
+      <div class="acct-sec">新建账号</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <input class="acct-input" id="nuUser" placeholder="账号" style="flex:1;min-width:110px;margin-bottom:0">
+        <input class="acct-input" id="nuName" placeholder="姓名 / 岗位" style="flex:1;min-width:110px;margin-bottom:0">
+        <input class="acct-input" id="nuPass" type="password" placeholder="初始密码" style="flex:1;min-width:110px;margin-bottom:0">
+        <select class="acct-input" id="nuRole" style="flex:0 0 104px;width:104px;margin-bottom:0">
+          <option value="viewer">普通用户</option>
+          <option value="admin">管理员</option>
+        </select>
+        <button class="btn" onclick="submitCreateUser()" style="white-space:nowrap;margin-bottom:0">新建</button>
+      </div>
+      <div class="acct-note" style="margin-top:8px">
+        账号只能由字母、数字、下划线、点、横线组成，3-32 位；密码至少 6 位。
+        普通用户与管理员权限完全一致，唯一区别是进不了这个页面、管不了账号。
+      </div>
+
+      <div class="acct-sec">账号列表</div>
+      <div id="userTableWrap"><div class="acct-note">加载中...</div></div>
+      <div class="acct-err" id="userMgmtErr" style="margin-top:10px"></div>
+    </div>
+  </div>
+</div>
+
 <div class="header">
   <h1>YMT 数字化看板 <span style="font-size:12px;color:var(--green);font-weight:normal;background:#1a2a1a;border-radius:4px;padding:2px 8px;margin-left:8px">V2.0</span><span style="font-size:11px;color:var(--text2);margin-left:8px;opacity:0.7">Powered by ZhangJiaqi</span></h1>
   <div style="display:flex;gap:8px;align-items:center">
     <span class="status" id="connStatus">连接中...</span>
     <span class="status" id="dataStatus" title="数据新鲜度：断链后心跳停写，该值会持续变大">数据 --</span>
+    <span id="acctWho" style="font-size:12px;color:var(--text2)"></span>
+    <button class="hdr-btn" onclick="openAcctSelf()" title="修改密码 / 绑定动态口令">账号设置</button>
+    <button class="hdr-btn" id="btnUserMgmt" style="display:none" onclick="openUserMgmt()" title="新建 / 删除账号">用户管理</button>
+    <button class="hdr-btn" onclick="doLogout()">退出</button>
   </div>
 </div>
 
@@ -446,6 +569,7 @@ let popupHistChart = null;      // 弹窗历史 Chart.js 实例
 let popupHistData = null;       // 弹窗最近一次历史查询结果（用于导出）
 let faultChart = null;          // 故障趋势弹窗 Chart.js 实例
 const POPUP_MAX_POINTS = 200;   // 弹窗实时图最多保留点数
+let ME = null;                  // 当前登录者 {username, role, display_name, totp_bound, must_change_pw}
 
 function getToken() { return localStorage.getItem(TOKEN_KEY); }
 function clearToken() { localStorage.removeItem(TOKEN_KEY); }
@@ -507,11 +631,22 @@ async function doLogin() {
       body: params.toString()
     });
     const data = await resp.json();
+    // 密码已通过、但账号绑了动态口令而没填 → 弹出动态码框，不算登录失败
+    if (!resp.ok && data && data.totp_required) {
+      const row = document.getElementById('totpRow');
+      if (row) row.style.display = '';
+      err.textContent = '';
+      if (totpEl) { totpEl.value = ''; totpEl.focus(); }
+      return;
+    }
     if (resp.ok && data.access_token) {
       localStorage.setItem(TOKEN_KEY, data.access_token);
+      ME = { username: u, role: data.role || 'viewer', must_change_pw: !!data.must_change_pw };
       err.textContent = '';
       document.getElementById('loginOverlay').classList.add('hidden');
+      applyMeToHeader();
       startPollLoop();
+      if (ME.must_change_pw) setTimeout(openAcctSelf, 300);
     } else {
       const msg = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
       err.textContent = msg || '账号或密码错误';
@@ -520,6 +655,293 @@ async function doLogin() {
   } catch(e) {
     err.textContent = '登录请求失败：' + (e.message || '请重试');
   }
+}
+
+function doLogout() {
+  if (!confirm('确定退出登录？')) return;
+  clearToken();
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  ME = null;
+  document.getElementById('loginOverlay').classList.remove('hidden');
+  document.getElementById('acctWho').textContent = '';
+  document.getElementById('btnUserMgmt').style.display = 'none';
+}
+
+// ==================== 账号设置 / 用户管理 ====================
+function closeAcct(id) { document.getElementById(id).classList.remove('open'); }
+
+function applyMeToHeader() {
+  if (!ME) return;
+  const who = document.getElementById('acctWho');
+  if (who) {
+    who.textContent = (ME.display_name ? ME.display_name + ' · ' : '') + ME.username
+                     + (ME.role === 'admin' ? '（管理员）' : '');
+  }
+  const mgmt = document.getElementById('btnUserMgmt');
+  if (mgmt) mgmt.style.display = ME.role === 'admin' ? '' : 'none';
+}
+
+async function refreshMe() {
+  try {
+    const r = await authFetch('/api/v1/auth/me');
+    if (!r.ok) return;
+    ME = await r.json();
+    applyMeToHeader();
+  } catch (e) { /* 拿不到就沿用登录时的值，不阻塞主流程 */ }
+}
+
+async function openAcctSelf() {
+  document.getElementById('acctSelfErr').textContent = '';
+  document.getElementById('acctOldPw').value = '';
+  document.getElementById('acctNewPw').value = '';
+  document.getElementById('acctNewPw2').value = '';
+  document.getElementById('totpQrArea').style.display = 'none';
+  document.getElementById('acctPendingSecret').value = '';
+  document.getElementById('totpBindPw').value = '';
+  document.getElementById('totpUnbindPw').value = '';
+  await refreshMe();
+  const bound = !!(ME && ME.totp_bound);
+  document.getElementById('totpBoundView').style.display = bound ? '' : 'none';
+  document.getElementById('totpUnboundView').style.display = bound ? 'none' : '';
+  document.getElementById('acctPwWarn').style.display = (ME && ME.must_change_pw) ? '' : 'none';
+  document.getElementById('acctSelfInfo').textContent =
+    '当前账号：' + (ME ? ME.username : '') + (ME && ME.role === 'admin' ? '（管理员）' : '');
+  document.getElementById('acctSelfOverlay').classList.add('open');
+}
+
+async function submitChangePw() {
+  const err = document.getElementById('acctSelfErr');
+  err.textContent = '';
+  const oldPw = document.getElementById('acctOldPw').value;
+  const p1 = document.getElementById('acctNewPw').value;
+  const p2 = document.getElementById('acctNewPw2').value;
+  if (p1.length < 6) { err.textContent = '新密码至少 6 位'; return; }
+  if (p1 !== p2) { err.textContent = '两次输入的新密码不一致'; return; }
+  try {
+    const r = await authFetch('/api/v1/auth/password', {
+      method: 'POST',
+      body: JSON.stringify({ old_password: oldPw, new_password: p1 })
+    });
+    const d = await r.json();
+    if (!r.ok) { err.textContent = pickDetail(d); return; }
+    document.getElementById('acctOldPw').value = '';
+    document.getElementById('acctNewPw').value = '';
+    document.getElementById('acctNewPw2').value = '';
+    document.getElementById('acctPwWarn').style.display = 'none';
+    if (ME) ME.must_change_pw = false;
+    toast('密码已修改');
+    closeAcct('acctSelfOverlay');
+  } catch (e) { err.textContent = e.message || '请求失败'; }
+}
+
+async function submitTotpBind() {
+  const err = document.getElementById('acctSelfErr');
+  err.textContent = '';
+  const pw = document.getElementById('totpBindPw').value;
+  if (!pw) { err.textContent = '请先输入本人密码'; return; }
+  try {
+    const r = await authFetch('/api/v1/auth/totp/bind', {
+      method: 'POST', body: JSON.stringify({ password: pw })
+    });
+    const d = await r.json();
+    if (!r.ok) { err.textContent = pickDetail(d); return; }
+    document.getElementById('acctPendingSecret').value = d.secret;
+    document.getElementById('acctQr').src = d.qr_data_uri || '';
+    document.getElementById('acctOtpauth').textContent =
+      d.otpauth_uri ? '扫不了码可手动输入密钥（点开认证器的"输入密钥"）：\n' + d.otpauth_uri : '';
+    document.getElementById('totpQrArea').style.display = '';
+    document.getElementById('acctTotpCode').value = '';
+    document.getElementById('totpBindPw').value = '';
+  } catch (e) { err.textContent = e.message || '请求失败'; }
+}
+
+async function submitTotpConfirm() {
+  const err = document.getElementById('acctSelfErr');
+  err.textContent = '';
+  const secret = document.getElementById('acctPendingSecret').value;
+  const code = document.getElementById('acctTotpCode').value.trim();
+  if (!/^\d{6}$/.test(code)) { err.textContent = '请输入手机上显示的 6 位数字'; return; }
+  try {
+    const r = await authFetch('/api/v1/auth/totp/confirm', {
+      method: 'POST', body: JSON.stringify({ secret: secret, code: code })
+    });
+    const d = await r.json();
+    if (!r.ok) { err.textContent = pickDetail(d); return; }
+    document.getElementById('totpQrArea').style.display = 'none';
+    document.getElementById('acctPendingSecret').value = '';
+    await refreshMe();
+    toast('动态口令已绑定，下次登录需输入 6 位动态码');
+    openAcctSelf();
+  } catch (e) { err.textContent = e.message || '请求失败'; }
+}
+
+async function submitTotpUnbind() {
+  const err = document.getElementById('acctSelfErr');
+  err.textContent = '';
+  const pw = document.getElementById('totpUnbindPw').value;
+  if (!pw) { err.textContent = '请先输入本人密码'; return; }
+  if (!confirm('解绑后登录只需密码。确定解绑？')) return;
+  try {
+    const r = await authFetch('/api/v1/auth/totp/unbind', {
+      method: 'POST', body: JSON.stringify({ password: pw })
+    });
+    const d = await r.json();
+    if (!r.ok) { err.textContent = pickDetail(d); return; }
+    await refreshMe();
+    toast('动态口令已解绑');
+    openAcctSelf();
+  } catch (e) { err.textContent = e.message || '请求失败'; }
+}
+
+// ---------------- 用户管理（仅管理员） ----------------
+async function openUserMgmt() {
+  document.getElementById('userMgmtErr').textContent = '';
+  document.getElementById('userMgmtOverlay').classList.add('open');
+  await loadUsers();
+}
+
+async function loadUsers() {
+  const wrap = document.getElementById('userTableWrap');
+  const err = document.getElementById('userMgmtErr');
+  try {
+    const r = await authFetch('/api/v1/users');
+    const d = await r.json();
+    if (!r.ok) { wrap.innerHTML = '<div class="acct-note">' + pickDetail(d) + '</div>'; return; }
+    renderUsers(d.users || []);
+  } catch (e) { err.textContent = e.message || '加载失败'; }
+}
+
+function renderUsers(list) {
+  const wrap = document.getElementById('userTableWrap');
+  if (!list.length) { wrap.innerHTML = '<div class="acct-note">暂无账号</div>'; return; }
+  let h = '<table class="acct-tbl"><thead><tr><th>账号</th><th>姓名/岗位</th><th>角色</th>'
+        + '<th>状态</th><th>动态口令</th><th>最近登录</th><th style="text-align:right">操作</th></tr></thead><tbody>';
+  for (const u of list) {
+    const isMe = ME && u.username === ME.username;
+    const adminBadge = u.role === 'admin'
+      ? '<span class="badge admin">管理员</span>' : '<span class="badge">普通</span>';
+    const actBadge = u.active ? '<span class="badge on">启用</span>' : '<span class="badge off">禁用</span>';
+    const totpBadge = u.totp_bound ? '<span class="badge on">已绑</span>' : '<span class="badge">未绑</span>';
+    const last = u.last_login_at ? fmtTime(u.last_login_at) : '从未登录';
+    h += '<tr>'
+      + '<td>' + esc(u.username) + (isMe ? ' <span class="badge">我</span>' : '') + '</td>'
+      + '<td>' + esc(u.display_name || '-') + '</td>'
+      + '<td>' + adminBadge + '</td>'
+      + '<td>' + actBadge + '</td>'
+      + '<td>' + totpBadge + '</td>'
+      + '<td>' + last + '</td>'
+      + '<td class="act">'
+      + '<button class="acct-mini" onclick="resetPw(\'' + jsName(u.username) + '\')">改密</button>'
+      + (u.totp_bound ? '<button class="acct-mini" onclick="adminUnbindTotp(\'' + jsName(u.username) + '\')">解绑口令</button>' : '')
+      + (isMe ? '' :
+           '<button class="acct-mini" onclick="toggleActive(\'' + jsName(u.username) + '\',' + (u.active ? 0 : 1) + ')">'
+           + (u.active ? '禁用' : '启用') + '</button>'
+         + '<button class="acct-mini danger" onclick="delUser(\'' + jsName(u.username) + '\')">删除</button>')
+      + '</td></tr>';
+  }
+  h += '</tbody></table>';
+  wrap.innerHTML = h;
+}
+
+async function submitCreateUser() {
+  const err = document.getElementById('userMgmtErr');
+  err.textContent = '';
+  const body = {
+    username: document.getElementById('nuUser').value.trim(),
+    password: document.getElementById('nuPass').value,
+    role: document.getElementById('nuRole').value,
+    display_name: document.getElementById('nuName').value.trim()
+  };
+  if (!body.username) { err.textContent = '请填写账号'; return; }
+  if (body.password.length < 6) { err.textContent = '初始密码至少 6 位'; return; }
+  try {
+    const r = await authFetch('/api/v1/users', { method: 'POST', body: JSON.stringify(body) });
+    const d = await r.json();
+    if (!r.ok) { err.textContent = pickDetail(d); return; }
+    document.getElementById('nuUser').value = '';
+    document.getElementById('nuName').value = '';
+    document.getElementById('nuPass').value = '';
+    toast('账号已创建：' + body.username);
+    await loadUsers();
+  } catch (e) { err.textContent = e.message || '请求失败'; }
+}
+
+async function resetPw(name) {
+  const p = prompt('为【' + name + '】设置新密码（至少 6 位）：');
+  if (p === null) return;
+  if (p.length < 6) { alert('密码至少 6 位'); return; }
+  const force = confirm('要求该账号下次登录后立即改密码吗？\n\n点"确定"= 强制改密，点"取消"= 不强制。');
+  try {
+    const r = await authFetch('/api/v1/users/' + encodeURIComponent(name) + '/password', {
+      method: 'POST', body: JSON.stringify({ new_password: p, force_change: force })
+    });
+    const d = await r.json();
+    if (!r.ok) { alert(pickDetail(d)); return; }
+    toast('密码已重置');
+    await loadUsers();
+  } catch (e) { alert(e.message || '请求失败'); }
+}
+
+async function toggleActive(name, active) {
+  try {
+    const r = await authFetch('/api/v1/users/' + encodeURIComponent(name) + '/active', {
+      method: 'POST', body: JSON.stringify({ active: !!active })
+    });
+    const d = await r.json();
+    if (!r.ok) { alert(pickDetail(d)); return; }
+    toast('已' + (active ? '启用' : '禁用'));
+    await loadUsers();
+  } catch (e) { alert(e.message || '请求失败'); }
+}
+
+async function adminUnbindTotp(name) {
+  if (!confirm('强制解绑【' + name + '】的动态口令？\n\n一般用于对方手机丢失/换机，之后该账号登录只需密码。')) return;
+  try {
+    const r = await authFetch('/api/v1/users/' + encodeURIComponent(name) + '/totp/unbind', {
+      method: 'POST'
+    });
+    const d = await r.json();
+    if (!r.ok) { alert(pickDetail(d)); return; }
+    toast('已解绑');
+    await loadUsers();
+  } catch (e) { alert(e.message || '请求失败'); }
+}
+
+async function delUser(name) {
+  if (!confirm('确定删除账号【' + name + '】？\n\n该操作不可恢复，其登录令牌立即失效。')) return;
+  if (!confirm('再确认一次：真的删除【' + name + '】？')) return;
+  try {
+    const r = await authFetch('/api/v1/users/' + encodeURIComponent(name), { method: 'DELETE' });
+    const d = await r.json();
+    if (!r.ok) { alert(pickDetail(d)); return; }
+    toast('账号已删除');
+    await loadUsers();
+  } catch (e) { alert(e.message || '请求失败'); }
+}
+
+// 后端返回的 detail 可能是字符串，也可能是 pydantic 校验错误数组
+function pickDetail(d) {
+  if (!d) return '请求失败';
+  if (typeof d.detail === 'string') return d.detail;
+  if (Array.isArray(d.detail)) {
+    return d.detail.map(x => (x.loc || []).join('.') + ' ' + (x.msg || '')).join('; ');
+  }
+  return JSON.stringify(d.detail || d);
+}
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+// 账号名放进内联 onclick 的 JS 字符串里时，不能走上面那套 HTML 实体转义 ——
+// HTML 解析会先把 &quot; 还原成 "，反而把属性截断。账号本就受白名单约束，直接过滤。
+function jsName(s) {
+  return String(s == null ? '' : s).replace(/[^A-Za-z0-9_.-]/g, '');
+}
+function fmtTime(ts) {
+  const d = new Date(ts * 1000);
+  const p = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate())
+       + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
 }
 
 async function startPollLoop() {
@@ -539,6 +961,8 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('loginOverlay').classList.remove('hidden');
   } else {
     document.getElementById('loginOverlay').classList.add('hidden');
+    // 刷新页面时 localToken 里没带角色，问一次后端才知道要不要显示"用户管理"
+    refreshMe();
     startPollLoop();
   }
   const passEl = document.getElementById('loginPass');

@@ -16,11 +16,16 @@ data/
 *.db-wal
 
 # ===== 日志和输出 =====
+# ⚠️ 规则含斜杠时是【相对本 .gitignore 所在目录】匹配的，必须写全子项目路径，
+#    否则规则会静默失效（文件照样被 add）。踩过两次：
+#    ① 曾写成 reporter/alert.log → 实际匹配的是 <根>/reporter/，而不是 opcua_api_bridge/reporter/
+#       → 近 1GB 日志一直被跟踪推送，直到 2026-10-16 才发现
+#    ② 下面的 logs/ 不含斜杠 → 任意层级都生效，这个是有效的
 logs/
-reporter/logs/
-reporter/scheduler.log
-reporter/alert.log
-reporter/*.xlsx
+opcua_api_bridge/reporter/logs/
+opcua_api_bridge/reporter/*.log
+opcua_api_bridge/reporter/*.xlsx
+opcua_api_bridge/reporter/output/
 
 # ===== IDE =====
 .vscode/
@@ -48,3 +53,12 @@ opcua_api_bridge/.workbuddy/*
 output/
 *predictive_report*.html
 *weekly*.xlsx
+
+# ===== 改代码前的本地备份（不推送 Git）=====
+.bak/
+
+# ===== 账号库（含 TOTP 密钥，绝不能进 Git）=====
+# data/ 与 *.db 已在上面排除，此处再显式写一遍防止误删规则
+opcua_api_bridge/data/users.db
+opcua_api_bridge/data/users.db-wal
+opcua_api_bridge/data/users.db-shm

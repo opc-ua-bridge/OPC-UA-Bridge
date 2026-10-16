@@ -34,20 +34,30 @@ sys.path.insert(0, str(ROOT))
 from reporter.excel_report_v2 import generate_excel, monthly_output_path
 from reporter.config import REPORT_CONFIG
 
-# ── 桥接器 API（用于启动时预热订阅） ───────────────
+# ── 桥接器 API（启动时预热订阅，属冗余步骤） ────────
 BRIDGE_API_BASE = "http://localhost:8000"
 
-# ── 桥接器登录账密（JWT 鉴权用） ────────────────────
-# 优先读环境变量，避免明文硬编码；未设时回落到 config.py，再没有才用内置默认
-BRIDGE_USER = os.environ.get("OPCUA_BRIDGE_USER") or REPORT_CONFIG.get("bridge_username", "admin")
-BRIDGE_PASS = os.environ.get("OPCUA_BRIDGE_PASS") or REPORT_CONFIG.get("bridge_password", "〔旧内置账号名〕")
+
+def _load_reporter_credentials():
+    """从 .env 读取报表服务调用桥接器 API 的凭据。
+
+    密码一律来自 .env（REPORTER_BRIDGE_USER / REPORTER_BRIDGE_PASSWORD），
+    代码里不出现任何密码字面量。读取失败或未配置时返回空元组 —— 调用方据此跳过预热。
+    刻意做成惰性加载：既不在 import 时做文件 IO，也不会因配置问题让模块加载失败。
+    """
+    try:
+        from src.config.settings import settings
+        return (settings.REPORTER_BRIDGE_USER or "",
+                settings.REPORTER_BRIDGE_PASSWORD or "")
+    except Exception:
+        return ("", "")
 
 
-def get_access_token(timeout: int = 10):
+def get_access_token(username: str, password: str, timeout: int = 10):
     """登录桥接器换取 JWT access token，失败返回 None。"""
     try:
         body = urllib.parse.urlencode(
-            {"username": BRIDGE_USER, "password": BRIDGE_PASS}
+            {"username": username, "password": password}
         ).encode()
         req = urllib.request.Request(
             f"{BRIDGE_API_BASE}/api/v1/auth/login",
@@ -166,11 +176,22 @@ def read_latest_values(db_path: str, nodes: list[str]) -> list[dict]:
 # ── 主逻辑 ────────────────────────────────────────
 
 def warmup_subscriptions(nodes: list[str], timeout: int = 15) -> bool:
-    """启动时通过桥接器 API 触发订阅，确保 SQLite 历史库持续写入。"""
+    """启动时通过桥接器 API 触发订阅。
+
+    注意这是**冗余步骤**：桥接器在自身 lifespan 里 `add_nodes()` 已于启动时注册
+    全部节点并开始采集，且节点清单与本模块同源（共用 config/nodes.py）。
+    因此本函数失败不影响任何功能 —— 调用方只把它当"锦上添花"。
+    """
+    user, password = _load_reporter_credentials()
+    if not (user and password):
+        logger.info("未在 .env 配置 REPORTER_BRIDGE_USER/PASSWORD，跳过预热订阅"
+                    "（桥接器启动时已自行订阅全部节点，预热为冗余步骤）")
+        return False
+
     logger.info(f"预热订阅: 向 {BRIDGE_API_BASE} 发送 {len(nodes)} 个节点...")
 
     # 先登录拿 JWT，否则 batch-read 会被 401 拒绝（add_nodes 也就不会执行）
-    token = get_access_token()
+    token = get_access_token(user, password)
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"

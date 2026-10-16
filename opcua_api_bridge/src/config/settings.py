@@ -48,9 +48,18 @@ class Settings(BaseSettings):
     # 看板登录凭据（2026-10-15 新增）
     # 原实现把默认密码硬编码在 main_v1_5.py 里，且用 os.environ.get 读取 —— 而 .env 由
     # pydantic-settings 加载、不会写入 os.environ，导致配置根本落不到代码上。现统一走 settings。
-    DASHBOARD_USERNAME: str = Field(default="admin", description="看板登录账号")
-    DASHBOARD_PASSWORD: str = Field(default="", description="看板登录密码，留空则拒绝所有登录")
-    DASHBOARD_TOTP_SECRET: str = Field(default="", description="TOTP 动态口令密钥（hex），留空则关闭动态口令")
+    # 这三个只在「data/users.db 的 users 表为空」时用于建出第一个管理员，之后彻底失效。
+    # 即：密码不再走 .env，而是存在 users.db 里的 scrypt 哈希。
+    # 好处：不存在"两套凭据并存"的缝隙；users.db 被误删时重启还能自动重建、不把自己锁在门外。
+    DASHBOARD_USERNAME: str = Field(default="admin", description="首次引导用的管理员账号")
+    DASHBOARD_PASSWORD: str = Field(default="", description="首次引导用的管理员密码，建号后失效")
+    DASHBOARD_TOTP_SECRET: str = Field(default="", description="首次引导时一并写入的 TOTP 密钥，之后按用户单独存")
+
+    # 报表调度器（reporter）调桥接器 API 用的账号密码。
+    # 代码里不得出现任何密码字面量，一律从这里读（即 .env）。
+    # 留空 = 跳过预热订阅：桥接器启动时已自行订阅全部节点，预热本就是冗余步骤。
+    REPORTER_BRIDGE_USER: str = Field(default="", description="报表服务调 API 的账号，留空则跳过预热")
+    REPORTER_BRIDGE_PASSWORD: str = Field(default="", description="报表服务调 API 的密码，留空则跳过预热")
 
     # 登录防爆破：同一账号连续失败达到阈值后锁定
     LOGIN_MAX_FAILS: int = Field(default=5, description="连续失败次数上限")

@@ -109,7 +109,7 @@
 | 功能 | 说明 |
 |------|------|
 | 实时看板 | 0.5秒防重叠轮询，50 卡片（FIT 绿色 kg/h + ERR，FIQ 橙色 kg，IIAS 蓝色 A）+ JWT 服务端鉴权 |
-| JWT 鉴权 | 账号 `admin` / 密码 `〔旧内置账号名〕`，HS256，token **30 分钟**过期（2026-10-09 由 8h 改为 30min），密钥来自 `.env` 的 `settings.SECRET_KEY`（47 位，非默认值），前端 localStorage 存储 |
+| JWT 鉴权 | 多用户账号体系（2026-10-15 起）：账号密码存 `data/users.db`（scrypt 哈希），**`.env` 里不再有登录密码**；HS256，token 8 小时，前端 localStorage 存储 |
 | Favicon | 内联 SVG "JQ" 图标 |
 | Powered by | 登录页和看板标题旁显示 "Powered by ZhangJiaqi" |
 | 无障碍 | aria-label、for 属性、隐藏 label，消除所有浏览器警告 |
@@ -730,3 +730,194 @@ AIT 分析仪 / GSH 阀位反馈 / TZT SIS温度 / PZT SIS压力 / ZZT SIS转速
   返回 `events[]` / `longest_start` / `longest_end` / 严格口径对应字段
 - **配置接口结构**：`/api/v1/config/nodes` = `groups[].nodes[]`（node = `{id,unit,err,kind}`，
   工序名在 `group.name`），**不是** `points[]`（按 points 解析会得到 0 个位号）
+
+## 看板账号体系（2026-10-15 起，重要）
+
+### 存储
+- 账号库 **`opcua_api_bridge/data/users.db`**，与 history.db 完全隔离（历史库 18GB+，归档损坏不能连账号一起丢）
+- 表 `users`：`username / password_hash(scrypt) / role(admin|viewer) / display_name /
+  totp_secret(base32) / active / must_change_pw / created_at / last_login_at`
+- **密码永不存明文**：`hashlib.scrypt`（n=2^14,r=8,p=1,dklen=32,随机盐），约 110ms/次，零第三方依赖
+  - 不用 passlib[bcrypt]：有 "password cannot be longer than 72 bytes" 截断坑（已踩过）
+- **TOTP 密钥刻意不加密**：若用 SECRET_KEY 派生密钥加密，轮换 SECRET_KEY 会导致全员动态口令
+  静默失效、集体登不上 —— 工业现场这故障模式比「密钥文件可读」更糟。代价：users.db 必须跟 .env 同级保护
+
+### 迁移规则（易忘）
+- `.env` 的 `DASHBOARD_USERNAME/PASSWORD` **只在 users 表为空时**用于建第一个管理员，之后彻底失效
+- 好处：① 不存在两套凭据并存的缝隙 ② users.db 被误删时重启自动重建，不会锁死自己
+- 平时改密码走看板「账号设置」或 `scripts/user_admin.py reset <name>`
+
+### 权限
+- 普通用户与管理员权限**完全一致，唯一区别是进不了「用户管理」**（依赖 `require_admin`）
+- 保护规则：不能删自己、不能禁用自己、至少保留 1 个管理员
+
+### 令牌失效（重点，曾是真缝隙）
+- 令牌 8 小时，若 `get_current_user` 只验签名不查库，**被删/被停用账号的旧令牌还能刷 8 小时数据**
+- 修法：`_user_state_cached()` 10 秒 TTL 缓存 + 删/禁用时 `_invalidate_user_state()` 主动清
+- 角色也以库里为准（不看 JWT payload），改权限 10 秒内生效
+
+### 动态口令
+- 按账号单独绑定，每人扫自己的二维码（`"账号设置" → 生成绑定二维码`）
+- 自助绑定必须先验本人密码才发密钥（防别人路过没锁屏的电脑绑走）
+- 登录两步式：只交密码 → 401 + `totp_required:true` → 前端弹框 → 带 6 位码重交
+- 手机丢了：管理员在「用户管理」点「解绑口令」，或 `scripts/user_admin.py untotp <name>`
+
+### 前端改动注意
+- 内联 `onclick` 里传账号名**不能用 HTML 实体转义**（会被还原成 `'` 截断属性），
+  用白名单 `jsName()` 只留 `[A-Za-z0-9_.-]`，与后端校验一致；文本显示仍用 `esc()`
+- 改已有 try 块的函数后必须立刻 `py_compile`（Edit 容易把 except 改重）
+
+## 敏感信息边界（2026-10-16 起，长期约束）
+
+### 【硬性约定】除 `.env` 外，任何地方不得明文体现 OPC 服务器信息
+
+> 用户 2026-10-16 原话：**"以后除了 env，其他地方不能体现 opc 服务器信息，包括端口，
+> 必须体现的话也得打码"**
+
+- **唯一允许明文的位置**：`opcua_api_bridge/.env` 的 `OPCUA_ENDPOINT`（服务必须读它才能连）
+- **端口与 IP 同等敏感** —— 不要以"保留端口便于排障"为由留口子，这条已被明确否决过一次
+  （初版 health.py 保留了端口，同日被要求二次收紧）
+- 必须提及时的写法：`opc.tcp://***`（文档 / 日志 / HTTP 响应统一这个形态）
+- 违规判定范围：记忆 md、架构图 HTML、代码注释、`.env.example`、`README.md`、`docker-compose.yml`、
+  tests、**HTTP 响应（尤其免鉴权接口）**、Git 提交内容
+- `***` 这种只暴露网段、不含真实尾段的写法可接受；`:〔端口已打码〕` 这种真实端口**不可接受**
+- **扫描必查运行时接口，不能只 grep 静态文件**
+- **待确认（尚未执行）**：`opcua_api_bridge/logs/bridge_stdout.log` 里仍有 90 处明文
+  （`client.py` 连接日志、`main_v1_5.py` 启动日志自动打印的）。它是本地非推送文件，
+  但按上述约定严格讲也该脱敏。**改它要动 client.py 的日志语句、影响现场排障，等用户拍板**
+- 已确认为误报、不必处理：`reporter/alert.log`、`reporter/scheduler.log` 里的 `〔端口已打码〕`
+  是"连续失败 〔端口已打码〕 次"计数巧合，与端口无关
+
+### `/health` 是免鉴权接口 —— 新增返回字段前想三秒
+- 运维探活需要它免鉴权，且经 Tailscale 公网可达。曾在此直接吐出
+  `opc.tcp://***:****`，一条 curl 就能拿到 OPC 服务器坐标（2026-10-16 修复）
+- 修法：`src/monitoring/health.py` 的 `mask_endpoint()` 包住所有 endpoint 输出
+- **输出形态：`opc.tcp://***`（IP 与端口一起打码）**。
+  初版保留了端口（当时理由是"便于排障"），2026-10-16 用户明确否决并二次收紧：端口同样敏感。
+  **任何试图"保留端口便于排障"的改动都违反本条，别再加回来。**
+  回环地址（localhost / 127.0.0.1 / ::1 / host.docker.internal）仍原样输出 ——
+  它们不是真实生产服务器，掩码反而妨碍本地调试
+- **给 `/health` 加任何新字段前，先问：这字段外人能看吗？** 连接状态布尔值安全，地址/路径/版本一律不安全
+- 前端 `dashboard_v2.html` 从不读 `endpoint` 字段（改前已 grep 确认零引用），脱敏无副作用
+
+### 代码注释也不要写真实地址
+写 `opc.tcp://<OPC服务器IP>:****` 或 `***`。`src/config/settings.py`、
+`.env.example`、`docker-compose.yml`、`README.md`、`tests/*.py` 里必须是示例值
+（`localhost:4840` / `192.168.1.100:4840`），这条目前合规，别破坏它。
+
+### Git 历史里仍有明文（已知未决）
+- 老 commit 里含真实 OPC IP，`git show <commit>:file` 可取回。方案A（只改未来）没有消除它
+- 彻底清理需 `git filter-repo` 重写历史 → 不可逆、所有克隆要重拉，**必须用户明确点头才做**
+- **真正的工艺泄露主体是 Excel，不是代码里的 `ns=1;s=` 文本**（2026-10-16 复查更正）：
+  - 远端已有 **22 份**完整位号清单：`config/位点清单.xlsx`(当前) + `config/history/位点清单.<时间戳>.xlsx`(20份历史版)
+    + `reporter/output/opcua_report.xlsx`。每份 **309 个位号**，含工程单位和故障点位对应关系
+  - 代码里 `ns=1;s=` 只有 **90 处**（20 个文件；top: dashboard_v2.html 15 / motor_*_report*.py 45 /
+    dashboard.html 7 / config/nodes.py 4）。先前误报"76 处"是因为用了 `grep -c`（数行数）而非 `grep -o|wc -l`
+  - 这些 xlsx 是 2026-10-15 提交 `d0ef69e`（那次叫"安全加固"）时推进去的 —— 教训：**安全加固的提交更要
+    用 `git status` 逐个核清单，别 `git add -A` 了事**
+- `ns=1;s=xxx` **本身不含 IP/端口**，只有命名空间索引+位号 → 单独拿到连不上服务器
+- **门槛一致性（判断这类问题的通用思路）**：位号和服务器地址在同一道门后（git 仓库读权限），
+  能拿到前者必然能拿到后者 → 单独清理位号没有意义，要么都认（私有仓库足够），要么一并清（含那 20 份历史 xlsx）
+- 运行时未泄露：`/api/v1/nodes`、`/api/v1/config/nodes` 等均 401 需鉴权，已实测
+
+## Git 索引的两个坑（都踩过）
+
+### 中文路径被转义 → grep 必然漏
+`git ls-tree` / `ls-files` 默认把非 ASCII 路径输出为 `\344\275\215...` 八进制转义，
+**直接 grep 中文文件名必然匹配不到**，会造成"远端没有这个文件"的假阴性。
+涉及中文路径一律用 `git -c core.quotepath=false ls-tree -r --name-only <rev>`，
+或用 `git cat-file -e "<rev>:<路径>"` 判定是否存在。
+
+### `.gitignore` 对已跟踪文件无效 + skip-worktree 导致 `git rm` 失败
+1. 文件若在**加 ignore 规则之前**就被 add 过，规则对它完全无效，照样被推送。
+   典型：`reporter/alert.log`(498M)、`reporter/scheduler.log`(531M) 明明在 .gitignore 里却一直进出仓库
+2. 想移出时 `git rm --cached <file>` 可能报
+   `paths ... outside of your sparse-checkout definition / hint: use --sparse`，
+   **即使 `core.sparseCheckout` 是空的** —— 真凶是索引里的 **skip-worktree 位**
+3. 正招：`git rm --cached --sparse <file>`（`--cached` 保证不动磁盘文件，只改索引）
+4. 排查捷径：**`git ls-files -v | grep -v "^H"`**，首字母非 `H` 的都是带特殊位的条目
+
+### 【最隐蔽】含斜杠的 ignore 规则是相对路径 → 写错会静默失效
+
+- **规则：模式里含斜杠（不在末尾）时，相对于 `.gitignore` 所在目录匹配**。
+  本项目 `.gitignore` 在仓库根，而代码在子目录 `opcua_api_bridge/` 下，
+  所以写 `reporter/alert.log` 实际匹配的是 `<根>/reporter/alert.log`（不存在），
+  **永远不会命中 `opcua_api_bridge/reporter/alert.log`**
+- 后果：注释和规则都在，看起来很规范，实际一直失效 ——
+  `alert.log`(498M) + `scheduler.log`(531M) 因此被跟踪推送了半年才发现（2026-10-16）
+- 不含斜杠的模式（如 `logs/`、`*.db`）匹配任意层级，是有效的 —— 这也是为什么当时只有 `logs/` 真的生效
+- **正确写法**：`opcua_api_bridge/reporter/*.log`（写全子项目路径）或 `**/reporter/*.log`
+- **验证手段（改完必做）**：`git check-ignore -v <文件路径>` 看它打印不打印来源规则；
+  以及 `git add -A --dry-run | grep <关键词>` 确认文件不会被加回来
+- **别相信"写了规则就等于忽略"**，这个目录里已经有 3 条因为路径写错而失效的规则
+
+## 凭据存放铁律（2026-10-16 用户明确要求）
+
+**除 `.env` 外，任何地方不得出现密码字面量 —— 包括代码注释、示例值、记忆文件、文档。**
+
+理由：记忆文件、源码、文档都会进 git 仓库；`.env` 已被 gitignore，是唯一安全容器。
+
+- 代码要读凭据 → 一律经 `src/config.settings`（即 `.env`），**不留兜底默认值**
+- 兜底默认值是万恶之源：`REPORT_CONFIG.get("bridge_password", "某密码")` 这种写法，
+  哪怕默认值是废弃密码，也等于把密码印在了会推送的文件里
+- 未配置时的正确行为是**跳过该功能**，不是回落到一个默认密码
+- 2026-10-16 执行：`scheduler_v2.py` / `scheduler_v3.py` 删掉兜底值改为读 `.env`；
+  历史记忆文件里的废弃密码也一并清除（值不再记录，只保留"曾经有过"的语义）
+
+## reporter 的账密曾是独立配置（2026-10-16 已改造）
+
+原 `reporter/scheduler_v2.py:42-43`、`scheduler_v3.py:53-54` 写死了兜底值
+`bridge_username="admin"` / `bridge_password=<废弃值>` —— **不走 settings.py、不走 .env**，
+环境变量也没设、NSSM 未注入。
+
+- 现改为 `_load_reporter_credentials()` 从 `.env` 读 `REPORTER_BRIDGE_USER` / `REPORTER_BRIDGE_PASSWORD`，
+  **惰性加载 + try/except 兜底**：读不到就返回空 → 跳过预热。
+  刻意惰性是因为本文件是被 NSSM 常驻的生产脚本，import 阶段挂掉等于报表停摆
+- 给 reporter 的账号**不能绑 TOTP**（脚本无人输动态码），如需启用应单开一个不绑口令的 viewer 账号
+- 教训：改主账号体系后要全仓库 grep 旧密码兜底值，只改 settings/.env 会漏掉独立脚本
+
+### ⚠️ 2026-10-16 复核：上面「现状」那段结论**是错的**，以下为更正版
+
+| 项 | 实情 |
+|---|---|
+| 401 是**历史账** | 全部发生在 **2026-10-09**，`10-12` 起日志已是 `预热订阅完成: 306/309`；`10-12`~`10-16` 逐日统计 **0 次** |
+| 调度器进程 | 自 **10-12 14:38:49** 起 4 天未重启（PID 18588/19556） |
+| reporter 实际状态 | **完全正常**：每 5 分钟"追加 5 行"，报表 23MB 持续更新 |
+| API 依赖面 | **只有一个** `warmup_subscriptions()`，且**仅在启动时执行一次** —— 4 天没重启 = 4 天没调过 API |
+| 该 warmup 还冗余 | 桥接器 lifespan 中 `add_nodes(_load_active_nodes())` 早于 `start()` 注册全部 309 节点，且清单与 reporter 同源（共用 `config/nodes.py`）。reporter 再 `batch-read` 只是重读已在采节点的缓存 |
+| 主流程 | `run_once()` 全程直读 SQLite，不碰 API → **报表不受任何影响** |
+
+**2026-10-16 已修复**：删掉了硬编码兜底值，改为从 `.env` 读 `REPORTER_BRIDGE_USER` /
+`REPORTER_BRIDGE_PASSWORD`（留空 = 跳过预热）。代码里现已无任何密码字面量，
+全仓库 grep `〔旧内置账号名〕` 为零。**不需要重开账号、不需要重启服务。**
+
+### 【方法论】翻大日志文件必守的三条（本次栽在这里）
+
+1. **先按日期过滤再下结论**：几百万行里 grep 到一条 WARNING，它可能是半年前的。
+   本次就是把 10-09 的旧账当成了 10-16 的现状
+2. **`grep "401"` 会命中时间戳毫秒**（`,401` 是毫秒位），必须用完整短语如 `获取 token 失败` 才准
+3. **判断服务当前状态要看进程启动时间 + 最近写入时间**，不能只看日志里有没有错误行
+
+## 验证习惯（踩坑总结，别再犯）
+
+- **验证登录别用同一账号连续失败**：5 次失败锁 300 秒。诊断时要么备好正确凭据，要么换测试账号
+- **Git Bash 的 `/tmp` ≠ Python(Windows) 的 `/tmp`**：诊断脚本跨步骤传值要合成一个进程，别落盘再读；
+  若必须落盘，用完立刻删（诊断敏感凭据的临时文件尤其要删）
+- **怀疑"跑了半年的函数坏了"之前先做判别实验**：用已知输入输出的新对象（如临时账号）验证链路，
+  能快速分离"是数据变了"还是"是代码坏了"。2026-10-16 靠这招 10 分钟定位出 admin 密码是被用户改过，
+  而不是 scrypt 出了 bug
+
+## 回答习惯（用户反馈：直说结论，别绕）
+
+**用户 2026-10-16 反馈「你回答的不在点子上」。**当时我问"不换账号有什么影响"，
+我用了 4 段 + 6 个表格，且把「自我更正旧结论」放在最前面占了大半篇幅，业务后果被淹没。
+
+用户想要的是**决策信息**，不是考证过程：
+
+1. **第一句就给结论**（"不换，报表一天都不会停"），再给 3 行以内的依据表
+2. **自我纠错最多一句带过**，绝不放在开头当主角 —— 用户问的是"将来会怎样"，
+   不是"你上次说错了什么"
+3. **用用户担心的场景组织答案**，而不是用技术分析链条组织。
+   例：问"不换账号会怎样"，应按「报表会停吗 / 什么时候会报错 / 要不要处理」作答，
+   而不是讲 API 依赖面、warmup 冗余性、进程启动时间
+4. 结论先行 + 极简表格 + 一句话建议。技术分析想讲就放最后，且默认用户不需要

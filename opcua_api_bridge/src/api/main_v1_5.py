@@ -33,6 +33,7 @@ from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
 import jwt
 
 from src.config.settings import settings
+from src.auth import users as user_store
 from src.monitoring.metrics import metrics_registry
 from src.monitoring.health import HealthCheck
 from src.opcua_client.client import OPCUAClient
@@ -90,26 +91,53 @@ def create_access_token(data: dict) -> str:
     to_encode["exp"] = expire
     return jwt.encode(to_encode, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
 
-async def get_current_user(cred: HTTPAuthorizationCredentials = Depends(security)):
-    """JWT 鉴权依赖：验证 token，失败抛 401"""
+async def get_current_user(cred: HTTPAuthorizationCredentials = Depends(security)) -> Dict[str, Any]:
+    """JWT 鉴权依赖：验证 token，失败抛 401。
+
+    返回 ``{"username": str, "role": "admin"|"viewer"}``。
+    注：历史端点里写的 ``user: str = Depends(...)`` 只是类型标注，实际不消费该值，
+    因此改成返回 dict 不会破坏已有接口（已全量核过，无一处读取 user 变量）。
+    """
     try:
         payload = jwt.decode(cred.credentials, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
         username: str = payload.get("sub")
         if username is None:
             raise HTTPException(status_code=401, detail="Token 无效", headers={"WWW-Authenticate": "Bearer"})
-        return username
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token 已过期", headers={"WWW-Authenticate": "Bearer"})
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Token 无效", headers={"WWW-Authenticate": "Bearer"})
 
-# 登录账号密码
-# 2026-10-15 安全加固：原实现把默认密码硬编码在代码里，且用 os.environ.get 读取 ——
-# 而 .env 由 pydantic-settings 加载、不会写入 os.environ，导致配置根本落不到代码上。
-# 现改为统一从 settings 读取（走 .env），代码里不再出现任何密码。
-LOGIN_USERNAME = settings.DASHBOARD_USERNAME
-LOGIN_PASSWORD = settings.DASHBOARD_PASSWORD
-TOTP_SECRET = settings.DASHBOARD_TOTP_SECRET  # 留空 = 关闭动态口令
+    # 令牌本身合法还不够：账号可能已被删除或停用。
+    # 不查的话，被删掉的账号拿旧令牌还能刷 8 小时数据（令牌有效期），这是真缝隙。
+    # 角色也以库里的为准，改了权限 10 秒内生效，不用等令牌过期。
+    u = await asyncio.to_thread(_user_state_cached, username)
+    if not u or not u["active"]:
+        raise HTTPException(status_code=401, detail="账号已被删除或停用",
+                            headers={"WWW-Authenticate": "Bearer"})
+    return {"username": username, "role": u["role"]}
+
+async def require_admin(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    """管理员依赖：只有 role=admin 能过。普通用户与管理员权限一致，唯一差别是管不了账号。"""
+    if user.get("role") != user_store.ROLE_ADMIN:
+        raise HTTPException(status_code=403, detail="需要管理员权限")
+    return user
+
+# ==================== 账号体系（多用户） ====================
+# 2026-10-15：单账号（.env）升级为多账号（data/users.db）。
+# .env 里的 DASHBOARD_USERNAME / DASHBOARD_PASSWORD 只用于"users 表为空"时建出
+# 第一个管理员，之后彻底失效 —— 不留两套凭据并存的缝隙。
+# 若 users.db 被误删，重启服务会用 .env 重建管理员，不会把自己锁在门外。
+try:
+    _bootstrap = user_store.init_user_db()
+    if _bootstrap["bootstrapped"]:
+        logger.info("user_db_bootstrapped", username=_bootstrap["username"],
+                    message="已从 .env 建出第一个管理员账号，.env 明文密码自此失效")
+    else:
+        logger.info("user_db_ready", user_count=_bootstrap["user_count"])
+except Exception as e:  # pragma: no cover - 启动期兜底，失败必须留下日志而不是静默
+    logger.error("user_db_init_failed", error=str(e),
+                 message="账号库初始化失败，所有登录都会失败")
 
 # 登录防爆破：记录每个账号的失败次数与解锁时间
 _LOGIN_FAILS: Dict[str, Dict[str, float]] = {}
@@ -128,22 +156,81 @@ def _login_remain_lock(username: str) -> int:
         return 0
     return int(remain)
 
-def _verify_totp(code: str) -> bool:
-    """校验 TOTP 动态口令（6 位，30 秒一变）。未启用时返回 True。"""
-    if not TOTP_SECRET:
+def _verify_totp(secret: str, code: str) -> bool:
+    """校验某人的 TOTP 动态口令（6 位，30 秒一变，容忍 ±30 秒时钟偏差）。
+
+    该账号未绑动态口令（secret 为空）时返回 True —— 不强制全员绑定。
+    """
+    if not secret:
         return True
     if not code:
         return False
     try:
-        import pyotp  # 仅启用动态口令时才需要
+        import pyotp  # 仅有人绑定动态口令时才需要
     except ImportError:
         logger.error("totp_not_installed",
-                     message="已配置 DASHBOARD_TOTP_SECRET 但未安装 pyotp，无法校验动态口令")
+                     message="账号已绑定动态口令但未安装 pyotp，无法校验")
         return False
     try:
-        return pyotp.TOTP(TOTP_SECRET).verify(str(code).strip(), valid_window=1)
+        return pyotp.TOTP(secret).verify(str(code).strip(), valid_window=1)
     except Exception:
         return False
+
+
+def _new_totp_secret() -> str:
+    """生成一把新的 TOTP 密钥（base32）。pyotp 是可选依赖，缺了就明确报错而不是悄悄跳过。"""
+    try:
+        import pyotp
+    except ImportError:
+        raise HTTPException(status_code=500,
+                            detail="服务端未安装 pyotp，无法使用动态口令（pip install pyotp segno）")
+    return pyotp.random_base32()
+
+
+def _totp_provisioning(secret: str, username: str) -> Dict[str, str]:
+    """生成绑定用材料：otpauth 文本 + 二维码 data URI（供前端 img src 直接用）。"""
+    import pyotp
+    uri = pyotp.TOTP(secret).provisioning_uri(
+        name=username, issuer_name="OPC-UA-Bridge")
+    qr = ""
+    try:
+        import segno
+        qr = segno.make(uri).png_data_uri(scale=6)
+    except ImportError:
+        logger.error("segno_not_installed", message="未安装 segno，无法显示绑定二维码")
+    except Exception as e:
+        logger.error("qr_make_failed", error=str(e))
+    return {"otpauth_uri": uri, "qr_data_uri": qr}
+
+
+# 账号状态缓存：令牌有效期 8 小时，若不查库，被删/被停用的账号能继续刷 8 小时数据。
+# 每次请求都查库没必要（看板 2 秒一轮），缓存 10 秒 —— 既及时又把 sqlite 读降到 0.1 次/秒。
+_USER_STATE_TTL = 10.0
+_USER_STATE_CACHE: Dict[str, Any] = {}
+
+
+def _user_state_cached(username: str) -> Optional[Dict[str, Any]]:
+    now = time.time()
+    rec = _USER_STATE_CACHE.get(username)
+    if rec is not None and now - rec[1] < _USER_STATE_TTL:
+        return rec[0]
+    try:
+        u = user_store.get_user(username)
+    except Exception as e:
+        logger.error("user_state_read_failed", username=username, error=str(e))
+        u = None
+    _USER_STATE_CACHE[username] = (u, now)
+    return u
+
+
+def _invalidate_user_state(username: str) -> None:
+    """账号被删/被禁用/角色被改后立刻清缓存，让旧令牌马上失效。"""
+    _USER_STATE_CACHE.pop(username, None)
+
+
+def _json_401(detail: str, **extra) -> JSONResponse:
+    """登录失败的统一返回：前端靠 body 里的标志位决定下一步动作。"""
+    return JSONResponse(status_code=401, content={"detail": detail, **extra})
 
 # 启动自检：密钥仍是出厂默认值等于任何人可自签令牌，必须显式告警
 if JWT_SECRET_KEY == "your-secret-key-here-change-in-production":
@@ -284,22 +371,37 @@ async def login(request: Request, username: str = Form(...), password: str = For
         logger.warning("login_locked", username=username, ip=client_ip, remain_seconds=remain)
         raise HTTPException(status_code=429, detail=f"尝试过于频繁，请 {remain} 秒后重试")
 
-    # 2) 校验账号密码。未配置密码时一律拒绝，避免出现空密码被放行
-    ok = bool(LOGIN_PASSWORD) and username == LOGIN_USERNAME and password == LOGIN_PASSWORD
-
-    # 3) 动态口令（配置了 DASHBOARD_TOTP_SECRET 才启用）
+    # 2) 校验账号密码（查 data/users.db，scrypt 比对约 110ms，丢线程池别堵事件循环）
+    ok = False
     totp_bad = False
-    if ok and TOTP_SECRET and not _verify_totp(totp):
-        ok = False
-        totp_bad = True
+    user = await asyncio.to_thread(user_store.verify_password, username, password)
+
+    if user is not None:
+        # 3) 该账号绑了动态口令就必须出示。两步走：先只交密码拿到 totp_required，
+        #    前端弹出动态码框后再整体提交一次。密码已对，不计入防爆破失败计数。
+        if user["totp_secret"] and not totp.strip():
+            logger.info("login_totp_required", username=username, ip=client_ip)
+            return _json_401("请输入手机认证器上的 6 位动态口令", totp_required=True)
+        if _verify_totp(user["totp_secret"], totp):
+            ok = True
+        else:
+            totp_bad = True
 
     if ok:
         _LOGIN_FAILS.pop(username, None)
-        logger.info("login_success", username=username, ip=client_ip)
-        token = create_access_token({"sub": username, "role": "admin"})
-        return {"access_token": token, "token_type": "bearer", "expires_minutes": JWT_EXPIRE_MINUTES}
+        await asyncio.to_thread(user_store.touch_login, username)
+        logger.info("login_success", username=username, ip=client_ip, role=user["role"])
+        token = create_access_token({"sub": username, "role": user["role"]})
+        return {
+            "access_token": token,
+            "token_type": "bearer",
+            "expires_minutes": JWT_EXPIRE_MINUTES,
+            "role": user["role"],
+            "display_name": user["display_name"],
+            "must_change_pw": user["must_change_pw"],
+        }
 
-    # 4) 失败计数与锁定
+    # 4) 失败计数与锁定（"缺动态码"已在上面提前返回，不走到这里）
     rec = _LOGIN_FAILS.setdefault(username, {"count": 0, "locked_until": 0.0})
     rec["count"] += 1
     if rec["count"] >= settings.LOGIN_MAX_FAILS:
@@ -319,11 +421,180 @@ async def login(request: Request, username: str = Form(...), password: str = For
 
 @app.get("/api/v1/auth/login-mode", tags=["认证"], summary="登录模式：是否需要动态口令")
 async def login_mode():
-    """供前端判断登录框要不要显示动态口令输入框（无需鉴权，不泄露密钥）"""
+    """供前端判断登录框要不要显示动态口令输入框（无需鉴权，只说"有人绑了"，不泄露密钥）"""
     return {
-        "totp_enabled": bool(TOTP_SECRET),
+        "totp_enabled": await asyncio.to_thread(user_store.any_totp_bound),
         "expires_minutes": JWT_EXPIRE_MINUTES,
     }
+
+
+# ==================== 账号自助（任何登录用户都能用） ====================
+class PasswordChangeRequest(BaseModel):
+    old_password: str = Field(..., description="当前密码")
+    new_password: str = Field(..., min_length=user_store.MIN_PASSWORD_LEN, description="新密码")
+
+
+class TotpBindRequest(BaseModel):
+    password: str = Field(..., description="本人密码，二次确认身份后才发密钥")
+    code: str = Field("", description="6 位动态码，绑定确认时提交")
+
+
+class TotpConfirmRequest(BaseModel):
+    secret: str = Field(..., description="bind 步骤返回的密钥")
+    code: str = Field(..., description="手机认证器上的 6 位动态码")
+
+
+class TotpUnbindRequest(BaseModel):
+    password: str = Field(..., description="本人密码")
+
+
+@app.get("/api/v1/auth/me", tags=["认证"], summary="当前登录者信息")
+async def auth_me(user: Dict[str, Any] = Depends(get_current_user)):
+    """前端据此渲染"用户管理"入口（仅管理员可见）与个人设置。"""
+    u = await asyncio.to_thread(user_store.get_user, user["username"])
+    if not u:
+        raise HTTPException(status_code=401, detail="账号已被删除")
+    return user_store.public_user(u)
+
+
+@app.post("/api/v1/auth/password", tags=["认证"], summary="修改自己的密码")
+async def change_own_password(req: PasswordChangeRequest,
+                              user: Dict[str, Any] = Depends(get_current_user)):
+    me = user["username"]
+    if not await asyncio.to_thread(user_store.verify_password, me, req.old_password):
+        raise HTTPException(status_code=400, detail="当前密码不正确")
+    await asyncio.to_thread(user_store.set_password, me, req.new_password)
+    await asyncio.to_thread(user_store.clear_must_change_pw, me)
+    logger.info("password_changed_self", username=me)
+    return {"message": "密码已修改"}
+
+
+@app.post("/api/v1/auth/totp/bind", tags=["认证"], summary="绑定动态口令第一步：拿密钥和二维码")
+async def totp_bind(req: TotpBindRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    """必须先验本人密码 —— 否则别人路过你没锁屏的电脑就能把你的动态口令绑到他手机上。
+
+    返回的密钥只是"待生效"，需下一步 confirm 才算绑定成功。
+    """
+    me = user["username"]
+    if not await asyncio.to_thread(user_store.verify_password, me, req.password):
+        raise HTTPException(status_code=400, detail="密码不正确")
+    secret = _new_totp_secret()
+    info = _totp_provisioning(secret, me)
+    return {"secret": secret, **info}
+
+
+@app.post("/api/v1/auth/totp/confirm", tags=["认证"], summary="绑定动态口令第二步：用 6 位码确认")
+async def totp_confirm(req: TotpConfirmRequest,
+                       user: Dict[str, Any] = Depends(get_current_user)):
+    """先用验证码证明"你手机上的码和这把密钥对得上"，再落库，避免绑错密钥被锁死。"""
+    if not _verify_totp(req.secret, req.code):
+        raise HTTPException(status_code=400, detail="动态口令不正确，请重新扫描二维码")
+    await asyncio.to_thread(user_store.set_totp_secret, user["username"], req.secret)
+    logger.info("totp_bound", username=user["username"])
+    return {"message": "动态口令已绑定，下次登录需输入 6 位动态码"}
+
+
+@app.post("/api/v1/auth/totp/unbind", tags=["认证"], summary="解绑自己的动态口令")
+async def totp_unbind(req: TotpUnbindRequest,
+                      user: Dict[str, Any] = Depends(get_current_user)):
+    me = user["username"]
+    if not await asyncio.to_thread(user_store.verify_password, me, req.password):
+        raise HTTPException(status_code=400, detail="密码不正确")
+    await asyncio.to_thread(user_store.set_totp_secret, me, "")
+    logger.info("totp_unbound_self", username=me)
+    return {"message": "动态口令已解绑"}
+
+
+# ==================== 用户管理（仅管理员） ====================
+class UserCreateRequest(BaseModel):
+    username: str = Field(..., description="登录账号")
+    password: str = Field(..., min_length=user_store.MIN_PASSWORD_LEN, description="初始密码")
+    role: str = Field(user_store.ROLE_VIEWER, description="admin 或 viewer")
+    display_name: str = Field("", description="显示名，如岗位/班组")
+
+
+class UserPasswordResetRequest(BaseModel):
+    new_password: str = Field(..., min_length=user_store.MIN_PASSWORD_LEN, description="新密码")
+    force_change: bool = Field(True, description="是否要求该账号下次登录后改密码")
+
+
+class UserActiveRequest(BaseModel):
+    active: bool = Field(..., description="true 启用 / false 禁用")
+
+
+@app.get("/api/v1/users", tags=["用户管理"], summary="账号列表（仅管理员）")
+async def list_accounts(admin: Dict[str, Any] = Depends(require_admin)):
+    return {"users": await asyncio.to_thread(user_store.list_users)}
+
+
+@app.post("/api/v1/users", tags=["用户管理"], summary="新建账号（仅管理员）")
+async def create_account(req: UserCreateRequest,
+                         admin: Dict[str, Any] = Depends(require_admin)):
+    try:
+        await asyncio.to_thread(
+            user_store.create_user, req.username, req.password, req.role, req.display_name)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    logger.info("user_created", by=admin["username"], username=req.username, role=req.role)
+    return {"message": f"账号 {req.username} 已创建"}
+
+
+@app.delete("/api/v1/users/{username}", tags=["用户管理"], summary="删除账号（仅管理员）")
+async def delete_account(username: str, admin: Dict[str, Any] = Depends(require_admin)):
+    if username == admin["username"]:
+        raise HTTPException(status_code=400, detail="不能删除自己")
+    target = await asyncio.to_thread(user_store.get_user, username)
+    if not target:
+        raise HTTPException(status_code=404, detail=f"账号 {username} 不存在")
+    if target["role"] == user_store.ROLE_ADMIN:
+        if await asyncio.to_thread(user_store.admin_count) <= 1:
+            raise HTTPException(status_code=400, detail="至少保留一个管理员")
+    try:
+        await asyncio.to_thread(user_store.delete_user, username)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    _invalidate_user_state(username)   # 让该账号手上的旧令牌立刻失效，不用等 8 小时
+    logger.warning("user_deleted", by=admin["username"], username=username)
+    return {"message": f"账号 {username} 已删除"}
+
+
+@app.post("/api/v1/users/{username}/password", tags=["用户管理"], summary="重置他人密码（仅管理员）")
+async def reset_account_password(username: str, req: UserPasswordResetRequest,
+                                 admin: Dict[str, Any] = Depends(require_admin)):
+    try:
+        await asyncio.to_thread(
+            user_store.set_password, username, req.new_password, req.force_change)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    logger.warning("password_reset_by_admin", by=admin["username"],
+                   username=username, force_change=req.force_change)
+    return {"message": f"账号 {username} 密码已重置"}
+
+
+@app.post("/api/v1/users/{username}/active", tags=["用户管理"], summary="启用/禁用账号（仅管理员）")
+async def set_account_active(username: str, req: UserActiveRequest,
+                             admin: Dict[str, Any] = Depends(require_admin)):
+    if username == admin["username"] and not req.active:
+        raise HTTPException(status_code=400, detail="不能禁用自己")
+    try:
+        await asyncio.to_thread(user_store.set_active, username, req.active)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    _invalidate_user_state(username)
+    logger.warning("user_active_changed", by=admin["username"],
+                   username=username, active=req.active)
+    return {"message": f"账号 {username} 已{'启用' if req.active else '禁用'}"}
+
+
+@app.post("/api/v1/users/{username}/totp/unbind", tags=["用户管理"],
+          summary="强制解绑他人动态口令（仅管理员，手机丢了用）")
+async def admin_unbind_totp(username: str, admin: Dict[str, Any] = Depends(require_admin)):
+    try:
+        await asyncio.to_thread(user_store.set_totp_secret, username, "")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    logger.warning("totp_unbound_by_admin", by=admin["username"], username=username)
+    return {"message": f"账号 {username} 的动态口令已解绑"}
 
 
 # 节点管理路由

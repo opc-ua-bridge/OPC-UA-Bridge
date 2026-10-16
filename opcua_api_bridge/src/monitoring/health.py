@@ -11,6 +11,7 @@ Version: 3.0.0
 - waiting_first_push: 已连接但未收到首条推送
 """
 
+import re
 import time
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -24,6 +25,33 @@ logger = structlog.get_logger()
 
 # 缓存数据过期阈值（秒）
 CACHE_STALE_TIMEOUT = 120
+
+# 免鉴权地址：这些本身不携带位置信息，脱敏反而妨碍本地排障
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "host.docker.internal"}
+
+
+def mask_endpoint(endpoint: str) -> str:
+    """脱敏 OPC UA 端点地址：IP 和端口一律不出现在对外响应里。
+
+    2026-10-16 安全修复：`/health` 是免鉴权接口（运维探活需要，且经 Tailscale 公网可达），
+    此前它直接返回 `opc.tcp://<真实IP>:<真实端口>` —— 任何人一条 curl 就能拿到工控网里的
+    OPC 服务器坐标。
+
+    约定（用户 2026-10-16 明确要求）：**除本机 .env 外，任何地方都不得体现真实 OPC
+    服务器信息，端口同样属于敏感信息**。真实地址的唯一出处是 `opcua_api_bridge/.env`。
+
+    同日二次收紧：初版保留了端口（理由是便于排障），按上述约定一并脱敏为 `opc.tcp://***`。
+    前端看板从不读取该字段（已 grep 确认零引用），脱敏无副作用。
+    """
+    if not endpoint:
+        return endpoint
+    m = re.match(r"^(opc\.tcp://)([^:/?#]+)(:\d+)?(.*)$", endpoint)
+    if not m:
+        return "opc.tcp://***"  # 非预期格式：宁可不返回
+    proto, host, port, rest = m.groups()
+    if host.lower() in _LOCAL_HOSTS:
+        return endpoint
+    return f"{proto}***"
 
 
 class HealthCheck:
@@ -70,7 +98,7 @@ class HealthCheck:
         if collect_status == "active":
             return {
                 "status": "ok",
-                "endpoint": self.client.endpoint,
+                "endpoint": mask_endpoint(self.client.endpoint),
                 "collect_status": "active",
                 "push_age_seconds": push_age,
                 "cache_freshness_seconds": freshness,
@@ -79,7 +107,7 @@ class HealthCheck:
         elif collect_status == "waiting_first_push":
             return {
                 "status": "degraded",
-                "endpoint": self.client.endpoint,
+                "endpoint": mask_endpoint(self.client.endpoint),
                 "collect_status": "waiting_first_push",
                 "detail": "已连接 OPC 服务器，等待首条数据推送",
                 "push_age_seconds": push_age,
@@ -89,7 +117,7 @@ class HealthCheck:
         elif collect_status == "push_timeout":
             return {
                 "status": "error",
-                "endpoint": self.client.endpoint,
+                "endpoint": mask_endpoint(self.client.endpoint),
                 "collect_status": "push_timeout",
                 "detail": f"推送超时（{push_age} 秒未收到数据），可能 OPC 服务器异常断开",
                 "push_age_seconds": push_age,
@@ -99,7 +127,7 @@ class HealthCheck:
         elif collect_status == "yielded":
             return {
                 "status": "degraded",
-                "endpoint": self.client.endpoint,
+                "endpoint": mask_endpoint(self.client.endpoint),
                 "collect_status": "yielded",
                 "detail": "Session 已让出给 OPC 客户端，等待恢复",
                 "cache_freshness_seconds": freshness,
@@ -110,7 +138,7 @@ class HealthCheck:
             is_stale = freshness > CACHE_STALE_TIMEOUT or freshness < 0
             return {
                 "status": "degraded" if not is_stale else "error",
-                "endpoint": self.client.endpoint,
+                "endpoint": mask_endpoint(self.client.endpoint),
                 "collect_status": collect_status,
                 "cache_freshness_seconds": freshness,
                 "cache_size": self.client.get_cache_size(),
