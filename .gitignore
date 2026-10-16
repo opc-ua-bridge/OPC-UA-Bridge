@@ -62,3 +62,6 @@ output/
 opcua_api_bridge/data/users.db
 opcua_api_bridge/data/users.db-wal
 opcua_api_bridge/data/users.db-shm
+
+# ===== 历史备份 bundle（125MB，只存本地，禁止进 Git）=====
+*.bundle
