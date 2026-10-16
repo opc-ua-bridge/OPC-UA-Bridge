@@ -805,6 +805,14 @@ AIT 分析仪 / GSH 阀位反馈 / TZT SIS温度 / PZT SIS压力 / ZZT SIS转速
 `.env.example`、`docker-compose.yml`、`README.md`、`tests/*.py` 里必须是示例值
 （`localhost:4840` / `192.168.1.100:4840`），这条目前合规，别破坏它。
 
+### git 历史已彻底清洗（2026-10-16，filter-repo）
+用户批准重写历史后，111 个 commit 全部重写并强推：`172.30[\d.x*]*`→`***`、`\b18950\b`→`****`、
+旧账号名→`〔旧内置账号名〕`（blob 与 commit message 双通道），`reporter/*.log`、`reports/*`、`*.xlsx`
+从全部历史删除。.git 从 125MB+ 缩到 4.1MB；终验 396 个可达 blob + 1 个不可达 blob 四项敏感词零命中。
+**踩坑与操作要点见 `2026-10-16.md` 的 filter-repo 小节**（正则要先试匹配、--replace-message 必加、
+通配删路径前先 ls-files 对照当前树、-C 与 bundle 相对路径陷阱、quotepath=false）。
+原始历史的 125MB bundle 备份在 session 目录（两个），用户确认无恙后可删。
+
 ### Git 历史里仍有明文（已知未决）
 - 老 commit 里含真实 OPC IP，`git show <commit>:file` 可取回。方案A（只改未来）没有消除它
 - 彻底清理需 `git filter-repo` 重写历史 → 不可逆、所有克隆要重拉，**必须用户明确点头才做**
