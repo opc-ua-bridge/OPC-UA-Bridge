@@ -53,6 +53,7 @@ opcua_api_bridge/.workbuddy/*
 output/
 *predictive_report*.html
 *weekly*.xlsx
+*weekly*.html
 
 # ===== 改代码前的本地备份（不推送 Git）=====
 .bak/
