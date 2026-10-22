@@ -337,7 +337,7 @@
 |---|------|------|------|
 | 70 | 重启后看板全部 502，OPCUABridge 服务 PAUSED | NSSM 裸用 managed Python 全局 site-packages，`uvicorn` 包被清 → 启动即退出 → NSSM 反复重启触发 SCM 限速置 PAUSED | **依赖固化为隔离 venv**，NSSM Application 指向 venv python |
 | 71 | `sc` 命令被 Security Center 黑名单拦截 | 沙箱禁止启动 sc.exe | **查服务用 `nssm status <服务名>`**；PowerShell `Get-Service` 在沙箱下静默无输出不可靠；探接口用 `curl /health` 最直接 |
-| 72 | pip 无法联网装包（PyPI/清华均 000） | 环境注入 WorkBuddy 本地代理（`http_proxy=127.0.0.1:56353`）且被强制 | **装包前清代理**：`env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY <python> -m pip install <pkg>`；`--proxy ""` 无效，必须清环境变量 |
+| 72 | pip 无法联网装包（PyPI/清华均 000） | 环境注入 WorkBuddy 本地代理（`http_proxy=127.0.0.1:<端口>`）且被强制 | **装包前清代理**：`env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY <python> -m pip install <pkg>`；`--proxy ""` 无效，必须清环境变量 |
 | 73 | 离线装包替代方案 | 纯 Python 包无 ABI 依赖 | 从保留旧包的副本（`.../versions/3.13.12.old.8920/Lib/site-packages/`）拷贝 `jwt` + `*.dist-info` 到目标 venv，**纯 Python 包可跨 3.13.x 小版本复用；有 C 扩展的不可** |
 | 74 | 日志 stdout 涨到 2.4G | ①NSSM 轮转全为 0；②structlog 无级别过滤，debug 全刷；③`settings.LOG_LEVEL` 从未被引用（失效配置） | ①NSSM 设 `AppRotateBytes=104857600`+`AppRotateFiles=1`+`AppRotateOnline=1`；②`structlog.configure` 加 `wrapper_class=make_filtering_bound_logger(logging.INFO)`；③存量备份移 D 盘 |
 | 75 | 版本文件名含点号导致模块无法导入 | `main_v1.5.py` → `import src.api.main_v1.5` 中 `.` 被解析为包路径 | **运行版文件必须用合法模块名（下划线）**：`main_v1_5.py`；旧 `main_v1.3.py` 含点故只能归档、从不运行 |
@@ -468,7 +468,8 @@
 
 | 报错 | 判别方法 | 处理 |
 |---|---|---|
-| `schannel: failed to receive handshake` / `CONNECT tunnel failed 502` | `curl` 分别测 ① 走代理 `-x http://127.0.0.1:<端口>` ② 直连 `--noproxy '*'`，看哪个返回 200 | **多半是会话代理瞬时故障，直接重试即可**。实测两次 curl 都返回 200 后 push 立刻成功 |
+| `schannel: failed to receive handshake` / `CONNECT tunnel failed 502` | **① 先 `env \| grep -i proxy` 读当前代理端口**（端口会轮换，别沿用上次记的号）② `curl -4` 分别测 ① 走代理 `-x <当前端口>` ② 直连 `--noproxy '*'`，看哪个返回 200 | 三个独立成因，逐一排除：<br>**A. 代理瞬时故障** → 直接重试<br>**B. IPv6 路径不通**（curl 默认走 IPv6，GitHub 的 AAAA 指向的地址连不上）→ 加 `-4` 即通，git 用 `git -c http.proxy=<当前端口> -c https.proxy=<当前端口> -c http.version=HTTP/1.1 push`<br>**C. 真断网** → 国内站点（baidu/qq）也连不上时才成立 |
+| **测 GitHub 连通性必须加 `-4`** | `curl -4 -x <当前代理> https://github.com` → 200 即通 | 不加 `-4` 会因 IPv6 路径不通得到假阴性（000），误判成断网 |
 | 确属 SSL 后端问题 | 临时 `git config --global http.sslBackend openssl` | **用完必须 `--unset` 还原**，别在用户环境留全局改动 |
 
 > **不推送的报告文件：** 预测维护报告 `*predictive_report*.html`、Excel 周报 `*weekly*.xlsx` 等自动生成的文件，已在 `.gitignore` 中排除。
