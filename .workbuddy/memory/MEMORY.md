@@ -1077,6 +1077,34 @@ Tailscale 节点密钥默认 180 天过期，过期后要交互式重新认证�
 **WiFi 配置文件作用域已确认为「所有用户」**（netsh wlan show profiles，5 个 profile 全是），
 因此注销/未登录状态下系统仍会自动连 WiFi —— Unattended 模式的前置条件满足。
 
+### ★ 不同手机热点之间差异巨大，切换热点后先测国际出站（2026-10-22 实测）
+
+实测两个手机热点，结果完全相反：
+
+| 维度 | vivo X200 Pro 热点（可用） | E903 热点（不可用） |
+|---|---|---|
+| 出口公网 IP | 223.160.116.215 | 119.103.106.223 |
+| 最近 DERP | sin（新加坡），93~135ms | sfo（旧金山），170~214ms |
+| 香港 DERP | 可达 | **i/o timeout** |
+| Tailscale 客户端状态 | 正常 | **同样正常**（Running / loggedIn=true / peer 可 ping 通） |
+| GitHub push | 成功 | **失败** |
+
+**根因是运营商链路差异，不是 Tailscale 配置**：E903 所在网络对国际 HTTPS 出站做了限制，
+DERP 中继大部分拨不通，Tailscale 呈「在线但访问不了」的假象；
+GitHub 同时推不上去是**同一个根因**，不要分别排查。
+
+**一次性判别锚点（切热点后先跑这条）**：
+```bash
+curl -4 -s -o /dev/null -w "%{http_code}\n" --max-time 10 --noproxy '*' https://github.com
+```
+- 返回 **200** → 国际出口正常，问题在别处，继续查 Tailscale
+- 返回 **000** → 该热点的运营商限制国际出站，**Tailscale 与 GitHub 会同时失效**，
+  换回能用的热点即可，**不要再去调 Tailscale 的任何配置**
+
+日志位置：`C:/ProgramData/Tailscale/Logs/tailscale-service-YYYYMMDDTHHMMSS-*.txt`（按天分文件）。
+查中继情况看 `netcheck: [v1] report` 行，字段含 `udp` / `v4a` / `derp` / `derpdist`；
+`dialRegion(...)` 开头的行就是中继拨号失败。
+
 ### 其他约束
 
 - **验证「未登录可用」请用注销（sign out），不要用重启**：注销不重启机器，Windows 服务不受影响，
