@@ -45,7 +45,7 @@
 | OS | Windows 10 22H2 (Build 19045)，用户 Administrator |
 | GitHub | 用户名 `<维护者账号>`，仓库 `OPC-UA-Bridge` |
 | Python | `C:\Users\Administrator\.workbuddy\binaries\python\versions\3.13.12\python.exe`（managed 版） |
-| Git | `C:\Users\Administrator\.workbuddy\vendor\PortableGit\bin\git.exe`，需 `dangerouslyDisableSandbox: true` |
+| Git | **PortableGit 路径已失效**（`C:\Users\Administrator\.workbuddy\vendor\PortableGit\bin\git.exe` 不存在，vendor 目录为空）；实际可用：Git Bash 内置 `/mingw64/bin/git`（git 2.55.0.windows.3）或 `D:\Program Files\Git\cmd\git.exe`；push 需 `dangerouslyDisableSandbox: true` |
 | Chrome | `C:\Program Files\Google\Chrome\Application\chrome.exe` |
 | NSSM | `D:\Tools\nssm.exe`（v2.24 64-bit），Windows 服务管理 |
 | 网络路由 | 永久路由 `***/24 → 192.168.10.1`（接口 <IP>） |
@@ -458,11 +458,20 @@
 2. `git add` 所有有价值文件（代码 + 记忆 + 日志，**不含报告文件**）
 3. `git commit` 提交
 4. `git push origin main`（`dangerouslyDisableSandbox: true`，否则凭据管理器弹窗被拦）
+   - 稳妥写法：`git -c http.version=HTTP/1.1 push origin main`（规避 schannel 握手偶发失败）
+   - 直连不通时再加 `-c http.proxy=<当前代理端口> -c https.proxy=<当前代理端口>`
+5. 推送后校验：`git rev-parse HEAD` 与 `git rev-parse origin/main` 必须一致，且 `git log --oneline origin/main..HEAD` 为空
 
-> ⚠️ **PortableGit 路径已于 2026-10-21 失效**：`C:\Users\Administrator\.workbuddy\vendor\PortableGit\bin\git.exe`
-> 不存在（vendor 目录为空），实际可用的是**环境自带 git**（Git Bash 的 `/mingw64/bin/git`），
-> 配合 `dangerouslyDisableSandbox: true` 可正常推送。
-> （同公章内容也写在跨项目记忆第 8 条，那条需用户明确授权才能更正，故此处先行记录实情）
+> ⚠️ **PortableGit 路径已失效**（2026-10-21 首次发现，2026-10-22 再次核验）：
+> `C:\Users\Administrator\.workbuddy\vendor\PortableGit\bin\git.exe` **不存在**，
+> 且 `C:\Users\Administrator\.workbuddy\vendor\` 目录本身已为空。
+> 实际可用的是：
+> - Git Bash 内置：`/mingw64/bin/git`（`git version 2.55.0.windows.3`）
+> - 官方安装版：`D:\Program Files\Git\cmd\git.exe`（= `/d/Program Files/Git/cmd/git.exe`）
+>
+> 两者均可正常 `push`，配合 `dangerouslyDisableSandbox: true` 即可（凭据管理器弹窗会被沙箱拦截）。
+> **在 Git Bash 里直接用 `git` 命令即可**，无需写绝对路径。
+> （跨项目记忆第 8 条仍写着旧路径，需用户明确授权才能更正，故此处先行记录实情）
 
 **push 失败的判别顺序（2026-10-22 实测）**：
 
