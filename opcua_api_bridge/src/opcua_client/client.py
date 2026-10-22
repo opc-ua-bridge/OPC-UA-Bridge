@@ -130,8 +130,10 @@ def _sync_values_to_cloud(cache_snapshot: dict, cloud_cfg: dict):
 # 缓存数据过期时间（秒），超过此时间缓存数据视为过期
 CACHE_STALE_TIMEOUT = 120
 
-# 推送超时：N 秒内未收到任何 datachange_notification → 视为连接异常
-PUSH_TIMEOUT = 300
+# 推送超时：N 秒内未收到任何 datachange_notification → 视为连接异常。
+# 原 300s 偏保守：活性探测每 ALIVE_PROBE_INTERVAL(60s) 一次，服务器真挂时下一次探测即失败，
+# 等 300s 等于白等 5 轮。改为 120s = 容忍连续 2 次探测失败才判死，既不抖动也不迟钝。
+PUSH_TIMEOUT = 120
 
 # 普通连接失败后退避时间（秒）
 CONNECT_FAIL_BACKOFF = 1800
@@ -139,9 +141,23 @@ CONNECT_FAIL_BACKOFF = 1800
 # 连接成功后等待首次推送的宽限期（秒）
 INITIAL_GRACE = 15
 
-# 推送超时/首次推送失败后断开重连的等待时间（秒）
-# 设为 500s：给 OPC 服务器足够时间释放旧 Session，避免重连后又触发 Session 满
-PUSH_FAIL_BACKOFF = 500
+# 推送超时/首次推送失败后的重连退避阶梯（秒）：连续失败才逐级加长，连接成功即清零。
+#   原先固定 500s，理由是「给服务器时间释放旧 Session」——但该理由只在
+#   「服务器还在跑、只是 Session 未回收」时成立；若服务器是**重启**，
+#   服务端 Session 已被清空，这 500s 纯属白等（代码无法区分这两种情况）。
+#   折中：首次快速试探 20s（服务器已就绪的场景立即恢复），失败再逐级保守。
+#   激进度的安全性由 SESSION_FULL_* 兜底：万一 20s 撞上旧 Session，只会软退避重试，
+#   不再像过去那样直接自杀等人工。最坏情况仍回到 500s，不劣于原逻辑。
+PUSH_BACKOFF_LADDER = (20, 60, 180, 500)
+
+# Session 满时的软重试策略。
+#   背景：session_timeout 放宽到 600000ms(10分钟) 后，连接非正常断开时旧 Session
+#   最长要 10 分钟才被服务器回收，抢着重连就会撞 BadTooManySessions。
+#   旧逻辑：撞上即 os._exit(2)，而 NSSM 对该退出码配的是不重启 → 必须人工处理。
+#   新逻辑：先退避重试 SESSION_FULL_MAX_RETRY 次，Session 最迟 600s 会被自动回收，
+#   重试总能排到空位；全部耗尽仍失败才退回自杀，兜底语义保留。
+SESSION_FULL_MAX_RETRY = 2
+SESSION_FULL_BACKOFF = (120, 300)
 
 # 网络未就绪时的退避时间（秒），区别于正常连接失败的 1800s
 # 用于开机后网络栈未就绪 / 路由未建立 / 网线未插等场景
@@ -307,6 +323,11 @@ class OPCUAClient:
 
         # 退避解禁时间：time.time() > _retry_after 才允许重连（0=立即可连）
         self._retry_after: float = 0
+        # 连续「推送类失败」次数（超时 / 连上后无任何推送）。
+        # 仅在连接成功时清零，用于按 PUSH_BACKOFF_LADDER 逐级加长退避。
+        self._push_fail_streak: int = 0
+        # 连续遇到「Session 满」的次数，达到 SESSION_FULL_MAX_RETRY 才升级为致命退出
+        self._session_full_retry: int = 0
 
         # 活性探测：keepalive 不触发 datachange 回调，数据静止时 _last_push_time 不更新，
         # 单看推送时间会把「值确实没变」误判为断链。定期读 ServerState 证明链路存活。
@@ -567,12 +588,33 @@ class OPCUAClient:
             is_session_full = "session" in err_str and "max" in err_str
 
             if is_session_full:
-                # Session已满：服务器上已创建幽灵Session，无法自动恢复。
-                # 以退出码 2 终止进程（NSSM 配置该退出码为 ExitAction=None 不重启），
-                # 等待人工排查后手动重启服务。
+                # Session 满：绝大多数情况是上一次连接的会话尚未被服务器回收
+                #（session_timeout=10min ⇒ 异常断开后最长 600s 才释放）。
+                # 旧逻辑此处直接 os._exit(2)，而 NSSM 对该退出码配的是不重启 → 必须人工到场。
+                # 改为先退避重试 SESSION_FULL_MAX_RETRY 次（Session 最迟 600s 自动回收，
+                # 重试总能排到空位），耗尽仍失败才退回自杀，兜底语义保留。
+                # 这样也让 PUSH_BACKOFF_LADDER 的激进首探(20s)变得安全。
+                self._session_full_retry += 1
+                if self._session_full_retry <= SESSION_FULL_MAX_RETRY:
+                    idx = min(self._session_full_retry - 1,
+                              len(SESSION_FULL_BACKOFF) - 1)
+                    delay = SESSION_FULL_BACKOFF[idx]
+                    self._retry_after = time.time() + delay
+                    logger.warning("session_full_retry",
+                                   error=str(e)[:100],
+                                   attempt=self._session_full_retry,
+                                   max_retry=SESSION_FULL_MAX_RETRY,
+                                   retry_after=delay,
+                                   message=f"OPC UA Session已满（旧会话待回收），"
+                                           f"第{self._session_full_retry}/{SESSION_FULL_MAX_RETRY}次退避，"
+                                           f"{delay}秒后重试")
+                    OPC_CONNECTION_STATUS.set(0)
+                    return False
+
                 logger.error("session_full_fatal",
                            error=str(e),
-                           message="OPC UA Session已满，无法连接，以退出码2终止进程，禁止自动重启")
+                           attempts=self._session_full_retry,
+                           message="OPC UA Session已满且软重试耗尽，以退出码2终止进程，禁止自动重启")
                 import os
                 os._exit(2)
             else:
@@ -630,17 +672,31 @@ class OPCUAClient:
 
         OPC_CONNECTION_STATUS.set(0)
 
+    def _next_push_backoff(self) -> int:
+        """
+        推送类失败（超时 / 连上后始终无推送）后的下一次退避秒数。
+        连续失败才逐级加长，连接成功时由 _collect_loop 清零。
+
+        首次 20s 用于覆盖「服务器重启」这类服务端 Session 已被清空、无需等回收的场景；
+        若确实是旧 Session 未释放，20s 后重连会撞 Session 满，
+        由 SESSION_FULL_* 软退避接手（不再致命），整体仍能自愈。
+        """
+        self._push_fail_streak += 1
+        idx = min(self._push_fail_streak - 1, len(PUSH_BACKOFF_LADDER) - 1)
+        return PUSH_BACKOFF_LADDER[idx]
+
     # ------------------------------------------------------------------ #
     #  自适应采集循环                                                        #
     # ------------------------------------------------------------------ #
 
     async def _collect_loop(self):
         """
-        自适应采集循环（极简退避版）：
+        自适应采集循环（分级退避版）：
         - _retry_after 统一控制重连时机，无多余状态变量
-        - 普通连接失败：等 CONNECT_FAIL_BACKOFF 秒后重试
-        - Session满：直接终止进程，等人工重启
-        - 推送超时/首次推送宽限期到：断开后等 PUSH_FAIL_BACKOFF 秒重连
+        - 普通连接失败：等 CONNECT_FAIL_BACKOFF 秒后重试（服务器不可用）
+        - Session满：先按 SESSION_FULL_BACKOFF 软退避重试，耗尽后才终止进程
+        - 推送超时/首次推送宽限期到：按 PUSH_BACKOFF_LADDER 分级退避，
+          首次 20s 快速试探（覆盖服务器重启场景），连续失败才逐级加长到 500s
         """
         while self._running:
             try:
@@ -659,9 +715,12 @@ class OPCUAClient:
                     if success:
                         self._connected_at = time.time()
                         self._last_push_time = 0
+                        # 连接成功 → 清零所有失败计数，下次故障从最短退避重新开始
+                        self._push_fail_streak = 0
+                        self._session_full_retry = 0
                         logger.info("opc_connected",
                                    registered_nodes=len(self._collect_nodes))
-                    # 失败时 _connect_opc 已设好 _retry_after 或终止进程
+                    # 失败时 _connect_opc 已设好 _retry_after、软退避或终止进程
                     continue
 
                 # ── 3. 已连接 → 每2秒巡检推送状态 ────────────────────
@@ -677,22 +736,28 @@ class OPCUAClient:
                     last_activity = max(self._last_push_time, self._last_alive_time)
                     push_age = now - last_activity
                     if push_age > PUSH_TIMEOUT:
+                        delay = self._next_push_backoff()
                         logger.warning("push_timeout",
                                       push_age=int(push_age),
-                                      message=f"{PUSH_TIMEOUT}秒无推送，断开重连")
+                                      streak=self._push_fail_streak,
+                                      retry_after=delay,
+                                      message=f"{PUSH_TIMEOUT}秒无推送，断开重连，{delay}秒后重连")
                         OPC_PUSH_TIMEOUT_COUNT.inc()
                         await self._disconnect_opc()
-                        self._retry_after = time.time() + PUSH_FAIL_BACKOFF
+                        self._retry_after = time.time() + delay
                         continue
                 else:
                     # 从未收到推送，检查宽限期
                     if now - self._connected_at > INITIAL_GRACE:
+                        delay = self._next_push_backoff()
                         logger.warning("push_never_received",
                                       grace=INITIAL_GRACE,
-                                      message=f"连接后{INITIAL_GRACE}秒未收到推送，断开重连")
+                                      streak=self._push_fail_streak,
+                                      retry_after=delay,
+                                      message=f"连接后{INITIAL_GRACE}秒未收到推送，断开重连，{delay}秒后重连")
                         OPC_PUSH_TIMEOUT_COUNT.inc()
                         await self._disconnect_opc()
-                        self._retry_after = time.time() + PUSH_FAIL_BACKOFF
+                        self._retry_after = time.time() + delay
                         continue
 
                 # 一切正常
@@ -925,7 +990,11 @@ class OPCUAClient:
         if self._client is None:
             return False
         if self._last_push_time > 0:
-            if (time.time() - self._last_push_time) > PUSH_TIMEOUT:
+            # 必须与 _collect_loop 同口径：取「数据推送」与「活性探测」较新者。
+            # 只看推送时间的话，工艺静止（值长时间不变）会被误判成断链。
+            # PUSH_TIMEOUT 由 300s 收紧到 120s 后这个误报概率显著上升，故此处同步修正。
+            last_activity = max(self._last_push_time, self._last_alive_time)
+            if (time.time() - last_activity) > PUSH_TIMEOUT:
                 return False
         return True
 
@@ -947,7 +1016,9 @@ class OPCUAClient:
                 return f"backoff({int(remaining)}s)"
             return "reconnecting"
         if self._last_push_time > 0:
-            if (time.time() - self._last_push_time) > PUSH_TIMEOUT:
+            # 同 is_connected：取推送与活性探测的较新者，避免误报 push_timeout
+            last_activity = max(self._last_push_time, self._last_alive_time)
+            if (time.time() - last_activity) > PUSH_TIMEOUT:
                 return "push_timeout"
         elif (time.time() - self._connected_at) <= INITIAL_GRACE:
             return "waiting_first_push"
