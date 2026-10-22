@@ -1039,3 +1039,49 @@ PV 测量点返回 AL=1、加入写名单的位号返回 AL=3 ⇒ 属性确实�
 - 新增网络路径必须成对处理 `UaError` + `ConnectionError/OSError/TimeoutError`，漏一个就在断链时冒泡成裸 500
 - 验证需要凭据时用 `user_admin.py` 建临时 viewer 账号（不绑 TOTP），**测完立即删**
 
+---
+
+## 远程访问链路（Tailscale）
+
+本机 ≠ 容器，远程访问依赖三层，**任何一层断了外网就看不了看板**：
+`机器通电开机` → `Tailscale 连上 tailnet` → `OPCUABridge / Tailscale Serve 起来`
+
+### ▲ Tailscale Unattended mode 已于 2026-10-22 开启
+
+- 命令：`tailscale set --unattended=true`（回退：`--unattended=false`）
+- 验证开启标识：prefs 中出现 `"ForceDaemon": true`
+- 作用：注销或重启后**无人登录**也保持连接；此前是 user-session 模式，必须有人输密码才连得上
+- 前置条件均已满足且不必再查：Tailscale 服务 Automatic、**BitLocker 关闭**（ProtectionStatus=Off，
+  若开 BitLocker 会卡预启动认证，Tailscale 再怎么配都没用）、OPCUABridge 服务 Automatic
+
+### ✓ 节点密钥过期已关闭（2026-10-22 完成）
+
+Tailscale 节点密钥默认 180 天过期，过期后要交互式重新认证；若机器恰好在无人值守时重启，
+会**永久断连且必须人到现场**——这正是开 unattended 想避免的场景。
+
+**已完成**：用户已在 Admin console → Machines → 本机 启用 **Disable key expiry**，
+本机 `status --json` 的 KeyExpiry 字段为空（Go omitempty 省略零值时间）⇒ 确认永不过期。
+该风险已闭环，后续排障不必再提醒用户去改。
+
+### ★ 外网出口实际走 WiFi 热点，不是有线（2026-10-22 实测）
+
+本机有 3 张 Up 的物理网卡：以太网(1G)、以太网 3(1G)、WLAN(567M)。但**默认出口路由落在 WLAN**，
+且 WLAN 当前连接的是一个**手机热点**。含义：
+
+- 远程访问链路的最脆弱一环不是 Tailscale，而是**手机是否在场 / 热点是否开着**。
+  手机离场、关机或热点关闭 ⇒ Tailscale 再健康也连不上，看板外网访问一并中断
+- 有线网卡推测是隔离的工业网（OPC 服务器所在），**不要擅自改 InterfaceMetric 把外网改走有线**，
+  可能同时改变 OPC 采集网段的路由流向，风险不可控。若要改必须先确认该有线网是否有外网出口
+
+**WiFi 配置文件作用域已确认为「所有用户」**（netsh wlan show profiles，5 个 profile 全是），
+因此注销/未登录状态下系统仍会自动连 WiFi —— Unattended 模式的前置条件满足。
+
+### 其他约束
+
+- **验证「未登录可用」请用注销（sign out），不要用重启**：注销不重启机器，Windows 服务不受影响，
+  OPCUABridge 继续采集；重启会中断采集（用户对该中断敏感）。两者对 Tailscale 的验证效果等价
+- 验证标识：本机 key expiry 字段为空（Go omitempty 省略零值时间）⇒ 永不过期
+- 启用者的 Windows 账号独占 Tailscale 配置，其他账号无法切 profile
+- AutoUpdate 保持开启（prefs Check/Apply 均 true），不要为求不断连关闭自动更新
+- ✓ Serve 转发规则在 unattended 模式下**完整保留**（2026-10-22 用户注销验证时已确认可正常访问）
+
