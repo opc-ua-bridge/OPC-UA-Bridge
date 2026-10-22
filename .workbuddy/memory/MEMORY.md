@@ -349,6 +349,62 @@
 |---|------|------|------|
 | 77 | 记忆散落在三处（session 根 / 项目根 / 项目子目录） | 不同会话各自写入，未按规则统一 | **记忆唯一位置 = 项目根 `OPC-UA-Bridge/.workbuddy/memory/`**；session 根和项目子目录的 `.workbuddy/memory/` 禁止写入，已有的一律合并后删除 |
 
+### 2026-10-21 OPC UA 重连策略优化教训（2026-10-22 验证通过）
+
+| # | 问题 | 根因 | 教训 |
+|---|------|------|------|
+| 78 | 服务器只断几十秒，看板却 13 分钟才恢复 | `PUSH_TIMEOUT=300` 检测 + `PUSH_FAIL_BACKOFF=500` 固定退避，两根定时器叠加 800s | **重连耗时 = 检测窗口 + 退避时长，两者都要拆开看**，不能只盯着一个数 |
+| 79 | 修完检测到 120s 后，`is_connected()` 开始误报「未连接」 | 该函数与 `get_collect_status()` 只看 `_last_push_time`，未计入活性探测 `_last_alive_time`；窗口收紧后工艺静止 2 分钟即越界（旧 300s 时同样有此缺陷，只是概率低） | **改任何超时常量，必须全局搜引用点并把口径统一**为 `max(_last_push_time, _last_alive_time)`；只改常量、不改配套 judge 逻辑，等于引入新 bug |
+| 80 | 「省掉 500s 退避」长期不敢做 | 怕撞 `BadTooManySessions` → `os._exit(2)` → NSSM 该退出码不重启 → 必须人工；比起恢复慢，宁可接受慢 | **保守设计要先拆出它的安全前提，再单独软化那个前提**。本次先把 Session 满由「立即自杀」改为「退避重试 2 次」，自杀风险消失后，激进首探（20s）才成为低风险选项 |
+
+**这台服务器的三条硬约束（做任何重连改动前先确认没违背）：**
+
+1. 服务器**只允许 1 个会话**，`session_timeout` 已被我们放宽到 **600000ms（10 分钟）**
+   （放宽原因：位号扩容到 309 个后跨网段订阅负载高，60s 窗口内续期失手会被删会话）
+2. 因此连接异常断开时，旧 Session 最长 **600s** 才被服务器回收 —— 这是所有保守退避的物理上限，
+   也是「软重试总能排到空位」的依据（Session 最迟 600s 自动释放）
+3. NSSM 对**退出码 2** 配的是**不重启**（见「NSSM Recovery 策略」表），所以 `os._exit(2)` 是「叫人」不是「自愈」
+
+**当前生效参数（`src/opcua_client/client.py` 常量区）：**
+
+| 参数 | 值 | 说明 |
+|---|---|---|
+| `PUSH_TIMEOUT` | 120s | 与 `ALIVE_PROBE_INTERVAL=60s` 构成 **2 倍容错**，容忍连续 2 次探测失败 |
+| `PUSH_BACKOFF_LADDER` | (20, 60, 180, 500) | 连续失败才逐级加长，**连接成功即清零** |
+| `SESSION_FULL_MAX_RETRY` | 2 | 超出才 `os._exit(2)` |
+| `SESSION_FULL_BACKOFF` | (120, 300) | 软重试退避 |
+
+> ⚠️ **`PUSH_TIMEOUT` 不得再小于 `ALIVE_PROBE_INTERVAL` 的 2 倍**，否则数据静止会被误判断链
+> （这是教训 79 的量化边界，历史上曾因 30s 太短踩过一次，见第 181 行教训「推送超时 30s 误判断链」）
+
+**验证结果（2026-10-21 17:14 北京时间，策略生效后 14 分钟就撞上一次真实断链，已闭环）**：
+
+```
+09:12:34  alive_probe_failed  fail_count=1                        ← 真断链起点
+09:13:34  alive_probe_failed  fail_count=2                        ← 120s 容错内，未误判
+09:14:25  push_timeout        push_age=120 streak=1 retry_after=20
+09:14:45  opc_connected       309 节点                            ← 退避段实测 20 秒
+09:15:34  alive_probe_recovered
+```
+
+- 端到端 131 秒 vs 旧逻辑同场景约 811 秒 → **6.2 倍**；退避段 500s→20s → **25 倍**
+- 全程**无人感知**，这正是目标；Session 满软化分支因未发生 Session 满而**仍未实战验证**
+
+**观测工具**：`scripts/reconnect_watch.py`（`--all` 全量校准 / `--days N` / 默认增量），
+配套每日 09:30 自动化「OPC UA 重连耗时守望」，无事件时只回一句话。
+
+**⚠️ 这台服务器的真实断链频次（据 `bridge_stdout.log` 统计：9 天 13 次，平均 1.4 次/天）：**
+
+| 断链时刻(北京) | 恢复耗时 | 备注 |
+|---|---|---|
+| 10-13 ~ 10-21 共 12 次 | 典型 **500.1s** | 旧逻辑固定退避，与设计值吻合 |
+| 10-13 17:18 | 13.1s | 特例，服务器瞬时可用 |
+| 10-21 10:33 | **2846.3s（47.4 分）** | 最长，疑似中途进了 `CONNECT_FAIL_BACKOFF(1800s)`，未深挖 |
+
+> **该频次推翻了此前"服务器很少重启"的假设**——讨论方案时曾据此提议只做最小改动，
+> 实际证明三档全做才是对的。日后凡涉及"值不值得优化"的判断，先查 `bridge_stdout.log`
+> 里 `push_timeout` 的真实频次，别凭印象。
+
 ---
 
 ## 第七部分：电机预测性维护报告
@@ -401,7 +457,19 @@
 1. `git status` + 检查无遗漏
 2. `git add` 所有有价值文件（代码 + 记忆 + 日志，**不含报告文件**）
 3. `git commit` 提交
-4. `git push origin main`（用 PortableGit + dangerouslyDisableSandbox）
+4. `git push origin main`（`dangerouslyDisableSandbox: true`，否则凭据管理器弹窗被拦）
+
+> ⚠️ **PortableGit 路径已于 2026-10-21 失效**：`C:\Users\Administrator\.workbuddy\vendor\PortableGit\bin\git.exe`
+> 不存在（vendor 目录为空），实际可用的是**环境自带 git**（Git Bash 的 `/mingw64/bin/git`），
+> 配合 `dangerouslyDisableSandbox: true` 可正常推送。
+> （同公章内容也写在跨项目记忆第 8 条，那条需用户明确授权才能更正，故此处先行记录实情）
+
+**push 失败的判别顺序（2026-10-22 实测）**：
+
+| 报错 | 判别方法 | 处理 |
+|---|---|---|
+| `schannel: failed to receive handshake` / `CONNECT tunnel failed 502` | `curl` 分别测 ① 走代理 `-x http://127.0.0.1:<端口>` ② 直连 `--noproxy '*'`，看哪个返回 200 | **多半是会话代理瞬时故障，直接重试即可**。实测两次 curl 都返回 200 后 push 立刻成功 |
+| 确属 SSL 后端问题 | 临时 `git config --global http.sslBackend openssl` | **用完必须 `--unset` 还原**，别在用户环境留全局改动 |
 
 > **不推送的报告文件：** 预测维护报告 `*predictive_report*.html`、Excel 周报 `*weekly*.xlsx` 等自动生成的文件，已在 `.gitignore` 中排除。
 
