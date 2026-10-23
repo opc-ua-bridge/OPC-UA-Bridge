@@ -159,9 +159,17 @@ PUSH_BACKOFF_LADDER = (20, 60, 180, 500)
 SESSION_FULL_MAX_RETRY = 2
 SESSION_FULL_BACKOFF = (120, 300)
 
-# 网络未就绪时的退避时间（秒），区别于正常连接失败的 1800s
-# 用于开机后网络栈未就绪 / 路由未建立 / 网线未插等场景
-NETWORK_UNREACHABLE_BACKOFF = 30
+# 网络不可达时的退避策略（区别于正常连接失败的 1800s）。
+# 场景：开机后网络栈未就绪 / 路由未建立 / 网线未插 / 交换机或服务器断电。
+# 这类故障的恢复通常很快（网络一通立即可达），所以先用较短的固定间隔快速试探，
+# 让恢复延迟上界只有 30s。
+# 但长时间不可达必须逐级加长：原先固定 30s 的后果是服务器宕机期间每 30s
+# 无脑重连一次（实测日志累计 306 次），且运维从界面上看不出故障已持续多久。
+# 折中：前 NETWORK_FAST_RETRY 次保持 30s（约 90 秒，覆盖开机与瞬断），
+# 之后按 NETWORK_BACKOFF_LADDER 逐级加长到 300s 封顶。
+NETWORK_UNREACHABLE_BACKOFF = 30          # 首档：快速试探间隔
+NETWORK_FAST_RETRY = 3                    # 前 N 次用首档（3×30s=90s，够覆盖开机/瞬断）
+NETWORK_BACKOFF_LADDER = (60, 120, 300)   # 超出后逐级加长，300s 封顶
 
 # TCP 预检超时（秒）
 NETWORK_CHECK_TIMEOUT = 5
@@ -264,6 +272,10 @@ class _SubHandler:
 
         # 更新最后推送时间（核心：用于判断连接是否真正存活）
         self._client_ref._last_push_time = time.time()
+        # 真正收到数据 → 推送类失败计数清零，退避阶梯回到首档 20s。
+        # 这是 _push_fail_streak 唯一的清零点：只有数据真的流起来了，
+        # 才能证明「上一次故障已恢复」，而不是仅仅「TCP 又连上了」。
+        self._client_ref._push_fail_streak = 0
 
 
 class OPCUAClient:
@@ -323,9 +335,16 @@ class OPCUAClient:
 
         # 退避解禁时间：time.time() > _retry_after 才允许重连（0=立即可连）
         self._retry_after: float = 0
-        # 连续「推送类失败」次数（超时 / 连上后无任何推送）。
-        # 仅在连接成功时清零，用于按 PUSH_BACKOFF_LADDER 逐级加长退避。
+        # 连续「推送类失败」次数（超时 / 连上后无任何推送），
+        # 用于按 PUSH_BACKOFF_LADDER 逐级加长退避。
+        # ★ 清零时机是「真正收到 datachange 推送」，不是「连接成功」。
+        #   旧逻辑在连接成功时就清零，而现实中最常见的故障恰恰是「能连上、数据不来」
+        #   （服务器卡死 / 订阅失效 / Session 异常），每次重连都算成功 → 计数永远停在 1
+        #   → 退避永远是 20s，20/60/180/500 的递增阶梯实际上从未生效过。
         self._push_fail_streak: int = 0
+        # 连续「网络不可达」次数，用于 NETWORK_BACKOFF_LADDER 逐级加长。
+        # 与上面不同：这条清零于「连接成功」，网络层通了就说明故障已解除。
+        self._net_fail_streak: int = 0
         # 连续遇到「Session 满」的次数，达到 SESSION_FULL_MAX_RETRY 才升级为致命退出
         self._session_full_retry: int = 0
 
@@ -543,11 +562,13 @@ class OPCUAClient:
         """建立 OPC UA 连接并创建订阅。"""
         # ── 网络可达性预检（避免 WinError 1232 触发 1800s 长退避）──
         if not await self._check_network_reachable():
-            self._retry_after = time.time() + NETWORK_UNREACHABLE_BACKOFF
+            delay = self._next_network_backoff()
+            self._retry_after = time.time() + delay
             logger.warning("opc_network_unreachable",
                            endpoint=self.endpoint,
-                           retry_after=NETWORK_UNREACHABLE_BACKOFF,
-                           message=f"OPC UA 服务器网络不可达，{NETWORK_UNREACHABLE_BACKOFF}秒后重试")
+                           retry_after=delay,
+                           streak=self._net_fail_streak,
+                           message=f"OPC UA 服务器网络不可达，{delay}秒后重试")
             self._client = None
             self._subscription = None
             OPC_CONNECTION_STATUS.set(0)
@@ -625,11 +646,13 @@ class OPCUAClient:
                     "no route to host", "network is unreachable",
                 ])
                 if is_network_error:
-                    self._retry_after = time.time() + NETWORK_UNREACHABLE_BACKOFF
+                    delay = self._next_network_backoff()
+                    self._retry_after = time.time() + delay
                     logger.warning("opc_connect_network_error",
                                    error=str(e)[:100],
-                                   retry_after=NETWORK_UNREACHABLE_BACKOFF,
-                                   message=f"连接时网络错误，{NETWORK_UNREACHABLE_BACKOFF}秒后重试")
+                                   retry_after=delay,
+                                   streak=self._net_fail_streak,
+                                   message=f"连接时网络错误，{delay}秒后重试")
                 else:
                     self._retry_after = time.time() + CONNECT_FAIL_BACKOFF
                     logger.error("opc_connect_failed",
@@ -685,6 +708,23 @@ class OPCUAClient:
         idx = min(self._push_fail_streak - 1, len(PUSH_BACKOFF_LADDER) - 1)
         return PUSH_BACKOFF_LADDER[idx]
 
+    def _next_network_backoff(self) -> int:
+        """
+        网络不可达（TCP 预检失败 / WinError 1232 等）后的下一次退避秒数。
+
+        前 NETWORK_FAST_RETRY 次保持 30s：开机网络未就绪、交换机重启这类场景
+        通常在几分钟内恢复，短间隔能立刻咬住，恢复延迟上界只有 30s。
+        超出后按 NETWORK_BACKOFF_LADDER(60/120/300) 逐级加长，
+        避免服务器长时间宕机时每 30s 无脑重连一次。
+        连接成功（真正拿到 OPC 会话）时由 _collect_loop 清零。
+        """
+        self._net_fail_streak += 1
+        if self._net_fail_streak <= NETWORK_FAST_RETRY:
+            return NETWORK_UNREACHABLE_BACKOFF
+        idx = min(self._net_fail_streak - NETWORK_FAST_RETRY - 1,
+                  len(NETWORK_BACKOFF_LADDER) - 1)
+        return NETWORK_BACKOFF_LADDER[idx]
+
     # ------------------------------------------------------------------ #
     #  自适应采集循环                                                        #
     # ------------------------------------------------------------------ #
@@ -715,11 +755,17 @@ class OPCUAClient:
                     if success:
                         self._connected_at = time.time()
                         self._last_push_time = 0
-                        # 连接成功 → 清零所有失败计数，下次故障从最短退避重新开始
-                        self._push_fail_streak = 0
+                        # 网络层已恢复（TCP 预检通过且拿到会话）→ 网络退避计数清零
+                        self._net_fail_streak = 0
+                        # Session 已抢到 → 软重试次数清零
                         self._session_full_retry = 0
+                        # ★ 这里刻意不清零 _push_fail_streak：
+                        #   「能连上」不等于「数据流正常」。若连上后仍收不到推送，
+                        #   必须继续累积，PUSH_BACKOFF_LADDER 才能真正逐级递增。
+                        #   清零发生在真正收到 datachange 推送时（_SubHandler）。
                         logger.info("opc_connected",
-                                   registered_nodes=len(self._collect_nodes))
+                                   registered_nodes=len(self._collect_nodes),
+                                   push_fail_streak=self._push_fail_streak)
                     # 失败时 _connect_opc 已设好 _retry_after、软退避或终止进程
                     continue
 

@@ -1,6 +1,6 @@
 # OPC-UA-Bridge 项目记忆
 
-> 更新时间：2026-10-23（精简归档：1247 行 / 89.9 KB → 537 行 / 38.2 KB，压缩 57.5%）
+> 更新时间：2026-10-23 15:2x（二次精简：1247 行 / 89.9 KB → 508 行 / 38.1 KB）
 > 备份：同目录 `MEMORY.md.bak.20261023-1010`（归档前完整版，可回溯）
 > 唯一位置：`OPC-UA-Bridge/.workbuddy/memory/`
 
@@ -145,7 +145,10 @@
 | 参数 | 值 | 说明 |
 |---|---|---|
 | `PUSH_TIMEOUT` | 120s | 与 `ALIVE_PROBE_INTERVAL=60s` 构成 **2 倍容错**，容忍连续 2 次探测失败 |
-| `PUSH_BACKOFF_LADDER` | (20, 60, 180, 500) | 连续失败逐级加长，**连接成功即清零** |
+| `PUSH_BACKOFF_LADDER` | (20, 60, 180, 500) | 推送类失败逐级加长。**2026-10-23 修**：清零点从"TCP 连上"改为"收到 datachange 推送"（`_SubHandler.datachange_notification` 是唯一清零点） |
+| `NETWORK_UNREACHABLE_BACKOFF` | 30s | 网络不可达首档（TCP 5s 预检失败 / WinError 1232） |
+| `NETWORK_FAST_RETRY` | 3 | 前 3 次仍用 30s（约 90s 快试窗口，覆盖开机与瞬断） |
+| `NETWORK_BACKOFF_LADDER` | (60, 120, 300) | 第 4 次起递增，300s 封顶。**2026-10-23 修**：原来固定 30s 无限重试 |
 | `SESSION_FULL_MAX_RETRY` | 2 | 超出才 `os._exit(2)` |
 | `SESSION_FULL_BACKOFF` | (120, 300) | Session 满软重试退避 |
 | `CONNECT_FAIL_BACKOFF` | 1800s | 协议类失败长退避 |
@@ -318,55 +321,45 @@ TIT 温度 / FIT 流量 / PIT 压力 / IIAS 电流 / LIT 液位 / AIT 分析仪 
 
 三层缺一不可：`机器通电` → `Tailscale 连上 tailnet` → `OPCUABridge / Tailscale Serve 起来`
 
-**实际访问路径（2026-10-23 核实）**：
-
 | 路径 | 实测 |
 |---|---|
 | `http://localhost:8000/dashboard`（本机） | ✅ 200 |
-| `https://<域名>`（Tailscale Serve，反代 → `http://localhost:8000`） | ✅ 200 |
+| `https://<域名>`（Serve 反代 → `localhost:8000`） | ✅ 200 |
 | `http://<IP>:8000`（裸 IP 直连） | ❌ 000（仅监听 127.0.0.1） |
 
-`tailscale serve status` 输出：`https://<域名> (tailnet only) |-- / proxy http://localhost:8000`
+**外网裸 IP 连不上是配置结果，不是故障**：2026-10-15「登录安全加固」把 `--host 0.0.0.0` 改为 `127.0.0.1`，同时**移除防火墙 `OPC UABridge-8000` 入站规则**（2026-10-23 复查确认不存在）。两道口子都已关闭。
 
-**监听范围演进（外网连不上的根因，2026-10-23 溯源）**：
-
-| 时间 | 变更 |
-|---|---|
-| 2026-10-15 13:35 | 「登录安全加固」第 3 项：`nssm set ... --host 0.0.0.0` → **`--host 127.0.0.1`**，把暴露面从车间局域网缩到只有 Tailscale。当时已验证局域网 IP:8000 返回 000、Tailscale 域名 200 |
-| 同期 | **防火墙规则 `OPC UABridge-8000`（TCP 8000 入站）已移除**，2026-10-23 复查确认不存在 |
-
-⇒ **外网裸 IP `http://<IP>:8000` 连不上是配置结果，不是故障。** 两道口子（监听网卡 + 防火墙入站）都已关闭。
-恢复路径三选一（改任一方案后需 `nssm restart OPCUABridge`，会中断采集 30~60s）：
-
+恢复路径三选一（任一都需 `nssm restart OPCUABridge`，中断采集 30~60s）：
 1. **改用域名**（零改动、推荐）：`https://<域名>/dashboard`
 2. **恢复直连**：改回 `--host 0.0.0.0` + `netsh advfirewall firewall add rule name="OPC UABridge-8000" dir=in action=allow protocol=TCP localport=8000`
-3. **只绑 Tailscale IP**：`--host <IP>`（旧书签可用且局域网仍不可达），**但有开机顺序风险**——Tailscale 若晚于服务就绪，uvicorn 绑定不存在的网卡会启动失败，采集中断
+3. **只绑 Tailscale IP**：`--host <IP>`，但有开机顺序风险（Tailscale 晚于服务就绪 → uvicorn 绑定不存在的网卡 → 采集中断）
 
-**已完成的安全/可靠性配置（2026-10-22）**：
+**已完成加固（2026-10-22）**：unattended ✅ / 密钥 Disable expiry ✅ / 崩溃拉起（1次→60s、2次→5min、3次→10min，`FailureActionsOnNonCrashFailures=1`，实测强杀后 62 秒拉起）✅ / 自动更新仅关安装保检查 `Apply=false` ✅ / 托盘自启改名 `.lnk.bak` ✅（版本 1.102.4）
 
-| 项 | 状态 |
+**Tailscale 配置踩坑**：`sc.exe failure` 与 `Add-Type` 被安全策略拦截，WMI `Win32_Service` 无 `ChangeServiceConfig2` —— **唯一路径是直接写注册表** `HKLM\...\Services\Tailscale`：`FailureActions`(REG_BINARY) + `FailureActionsOnNonCrashFailures`(DWORD=1)。布局：`0x00` 重置周期 / `0x0C` 动作数 N / `0x10` 固定 `0x14` / `0x14` 起每项 8 字节 `Type(DWORD)+DelayMs(DWORD)`（Type 1=重启），总长 `20+N×8`，写完**必须重启服务**。验证陷阱：`Get-CimInstance Win32_Service` 的 `FailureActions` **永远返回空**（WMI provider 已知缺陷），**只能真杀一次进程来验证**。
+
+**托盘认知**：`tailscaled.exe`（后台服务，联网全靠它）与 `tailscale-ipn.exe`（托盘 GUI）是**两个独立程序**。托盘 Quit 只关控制面板 ≠ 断网；真断网只有 `tailscale down`。
+
+> **▲ 本机严禁 `tailscale logout`**：吊销节点密钥并移出 tailnet，重入需交互认证。本机无人值守 ⇒ logout 且人在外面 = **永久失联**。
+
+**防卸载守护（2026-10-23 建立，未做实弹演练）**
+
+| 项 | 内容 |
 |---|---|
-| Unattended mode | ✅ `tailscale set --unattended=true`（prefs 含 `"ForceDaemon": true`） |
-| 节点密钥过期 | ✅ Admin console 已 Disable key expiry（KeyExpiry 字段为空） |
-| 服务崩溃自动拉起 | ✅ FailureActions 1次→60s / 2次→5min / 3次→10min，`FailureActionsOnNonCrashFailures=1`；实测强杀后 **62 秒**拉起 |
-| 自动更新 | ✅ 仅关安装保留检查（`Apply=false` / `Check=true`），版本 1.102.4 |
-| 托盘图标 | ✅ `Startup\Tailscale.lnk` → `.lnk.bak`，服务照常运行 |
+| 目录 | `C:\ProgramData\TailscaleGuard\`（ACL 仅 `SYSTEM` + `Administrators`，因备份含私钥） |
+| 组件 | `tailscale_guard.ps1` / 缓存安装包 `tailscale-setup-full-1.102.4.exe`(1.3MB) / `server-state.conf.bak`(3.1KB，含节点密钥) / `guard.log` / `last_heartbeat.txt` |
+| 任务 | `TailscaleGuard`：SYSTEM + 最高权限，开机后 1 分钟触发一次，之后每 2 分钟；`MultipleInstances=IgnoreNew` |
+| 判定 | 服务或程序文件缺失 ⇒ 静默装回；服务停 ⇒ 拉起；`BackendState=Stopped` ⇒ 自动 `up`；`NeedsLogin` ⇒ **只告警不动作**（避免死循环） |
+| 重装顺序 | 装 → 停服务 → 覆盖 `server-state.conf` → 启动 ⇒ **免重新登录**；再补 `set --unattended` + `set --auto-update=false`（重装会重置偏好） |
+| 日志策略 | 健康时每 2 分钟不写日志，只每小时一条 `[心跳]`；`last_heartbeat.txt` 是"守护任务还活着"的证据 |
+| 手动验证 | `powershell -NoProfile -ExecutionPolicy Bypass -File ...\tailscale_guard.ps1 -CheckOnly`（只读，退出码 0=健康 2=需修复 1=失败） |
+| 脚本约束 | 只用 cmdlet，**不用 COM / 不用 Add-Type**（本机都被拦）；必须存为 **UTF-8 BOM**，否则 PS5.1 按 ANSI 读中文乱码 |
 
-**Tailscale 配置踩坑（重要）**：
-- `sc.exe failure`、`Add-Type`（P/Invoke）均被安全策略拦截；WMI `Win32_Service` 无 `ChangeServiceConfig2`。**唯一路径是直接写注册表** `HKLM\...\Services\Tailscale` 的 `FailureActions`(REG_BINARY) + `FailureActionsOnNonCrashFailures`(REG_DWORD=1)
-- `FailureActions` 布局：`0x00` 重置周期(秒) / `0x0C` 动作数 N / `0x10` 固定 `0x14` / `0x14` 起每项 8 字节 `Type(DWORD)+DelayMs(DWORD)`；Type 1=重启服务。总长 `20 + N×8`，写完**必须重启服务**
-- **验证陷阱**：`Get-CimInstance Win32_Service` 的 `FailureActions` **永远返回空**（WMI provider 已知缺陷），别当"没生效"的证据。唯一可靠验证是真杀一次进程
+- ⚠️ **"静默装回"未验证**：用户选择暂不演练，`/install /quiet /norestart` 在 SYSTEM 下能否成功、退出码是否 0，均未实测。演练必须在能物理接触机器时做。
+- **明确不加 ACL 减速带**：两个卸载入口中 `MsiExec /X` 可能运行在 SYSTEM/TrustedInstaller 上下文，deny `Administrators` 拦不住；且失败回滚易留"半残"状态（MSI 认为已卸载、文件还在），比干净卸载后自动装回更糟。
+- **保护本身的空白**：管理员可删掉任务或目录，Windows 上无绝对防护。
 
-**托盘认知**：`tailscaled.exe`（后台服务，联网全靠它）与 `tailscale-ipn.exe`（托盘 GUI，被 explorer 拉起）是**两个独立程序**。托盘 Quit 只关控制面板，**不等于断网**；真断网只有 `tailscale down`。
-
-> **▲ 本机严禁 `tailscale logout`**：会吊销节点密钥并移出 tailnet，重入需交互认证。本机无人值守 ⇒ logout 且人在外面 = **永久失联**。断网一律用 `tailscale down`。
-
-**网络环境关键认知**：
-- 默认出口落在 **WLAN（手机热点）**，不是有线。最脆弱环节是"手机是否在场"，不是 Tailscale
-- 有线网卡推测是隔离工业网，**不要擅自改 InterfaceMetric**，可能改变 OPC 采集路由
-- **不同热点差异巨大**：某热点国际出站被限时，DERP 拨不通，Tailscale 呈"在线但访问不了"假象，GitHub 同时失效（同一根因）
-- 切热点后先跑：`curl -4 -s -o /dev/null -w "%{http_code}" --max-time 10 --noproxy '*' https://github.com` → 200 正常 / 000 该热点限国际出站，**换热点，别调 Tailscale**
-- 验证"未登录可用"用**注销**（sign out），不要重启（重启中断采集，用户敏感）
+**网络环境**：默认出口落在 **WLAN（手机热点）**，最脆弱环节是"手机是否在场"。有线网卡推测是隔离工业网，**不要擅自改 InterfaceMetric**（可能改 OPC 采集路由）。**不同热点国际出站差异巨大**：某热点 DERP 拨不通 → Tailscale 呈"在线但访问不了"假象且 GitHub 同时失效（同一根因）。切热点后先验：`curl -4 -s -o /dev/null -w "%{http_code}" --max-time 10 --noproxy '*' https://github.com` → 200 正常 / 000 该热点限国际出站，**换热点，别调 Tailscale**。验证"未登录可用"用**注销**（sign out），不要重启。
 
 ---
 
@@ -414,22 +407,21 @@ TIT 温度 / FIT 流量 / PIT 压力 / IIAS 电流 / LIT 液位 / AIT 分析仪 
 
 **改动**：`PUSH_TIMEOUT` 300→120s；固定 `PUSH_FAIL_BACKOFF=500` 改为阶梯 (20,60,180,500) 且成功清零；Session 满从立即 `os._exit(2)` 改为软退避重试 2 次。
 
-**验证样本**（10-21 17:14，策略生效后 14 分钟即撞上真实断链）：
-
-```
-09:12:34  alive_probe_failed  fail_count=1
-09:13:34  alive_probe_failed  fail_count=2           ← 120s 容错内，未误判
-09:14:25  push_timeout        push_age=120 retry_after=20
-09:14:45  opc_connected       309 节点               ← 退避段实测 20 秒
-09:15:34  alive_probe_recovered
-```
-
-端到端 131 秒 vs 旧逻辑约 811 秒 = **6.2 倍**；退避段 500s→20s = **25 倍**。
+**验证样本**（10-21 17:14，策略生效后 14 分钟撞上真实断链）：`09:12:34 alive_probe_failed×1` → `09:13:34 ×2`（120s 容错内未误判）→ `09:14:25 push_timeout age=120 retry_after=20` → `09:14:45 opc_connected 309节点`（退避段实测 20s）→ `09:15:34 recovered`。端到端 131 秒 vs 旧逻辑约 811 秒 = **6.2 倍**；退避段 500s→20s = **25 倍**。
 
 **真实断链频次（推翻"服务器很少重启"的假设）**：9 天 13 次，平均 1.4 次/天，典型恢复 **500.1s**（旧逻辑固定退避），最长一次 2846.3s（疑似进了 `CONNECT_FAIL_BACKOFF`）。
 > 日后凡判断"值不值得优化"，**先查 `bridge_stdout.log` 里 `push_timeout` 的真实频次，别凭印象**。
 
 **2026-10-22～23 观测**：3 次断链，2 次 20.0s（首探命中），1 次 501.0s（Session 满 → 软退避 120s+300s 耗尽 → exit(2) → NSSM 60s 拉起）。`session_full_retry` 2 次、`session_full_fatal` 1 次 —— 软化分支已实战，但 Session 回收慢（>7 分钟）仍是服务端遗留问题。
+
+**2026-10-23 修掉两处退避失效（重要，别再回退）**
+
+1. **阶梯从未生效**：`_push_fail_streak` 原来在"TCP 连接成功"就清零。而典型故障是"**连得上但数据不来**"（服务器卡死/订阅失效），每次都算成功 ⇒ `streak` 恒为 1 ⇒ 退避永远 20s，`20/60/180/500` **自 10-21 上线起一次都没走过第二档**。修法：清零点移到 `_SubHandler.datachange_notification`，这是现在唯一清零点。
+2. **网络不可达固定 30s 且不参与阶梯**：日志累计 306 次（10-09 起）。改为前 3 次 30s + (60,120,300) 递增。
+
+**实测证据**（重启后）：`retry_after` 序列 `30/30/30/60/120`，`streak` 1→5；日志新增 `streak` 字段本身就是新代码标志（旧代码没有）。**但推送超时那侧仍未实战验证**——当时故障停在网络层，根本没走到 `push_timeout` 分支。
+
+**方法论**：看到"重连间隔不递增"，先查 `streak`；`streak` 恒为 1 不是运气差，是**清零点选错了语义**（"连上"≠"数据通了"）。
 
 ### 10.3 前端 / Dashboard
 
@@ -447,6 +439,12 @@ TIT 温度 / FIT 流量 / PIT 压力 / IIAS 电流 / LIT 液位 / AIT 分析仪 
 | 浏览器缓存 | 静态 HTML 接口加 `Cache-Control: no-store` |
 | 版本留档方向 | **旧版 → `_vN` 留存，新版 → 用原名生效**（曾做反，v1.4 冗余、v1.3 丢失） |
 | 功能叠加 | 用 `card` 前缀隔离命名空间；测试版**增量叠加，不动已有正常功能** |
+| 模糊时间词 | `0` 秒的真实区间是 0~0.99s，**要写边界不要写"刚刚"**；前端取整必须 `Math.floor`，与后端 `int()` 同口径（`Math.round` 会差半秒） |
+| `fmtDur(0)` 返回 `-` | 该函数被 6 处故障时长依赖，**不能改本体**；"距今"语义另起 `fmtAge()`，0→`刚刚`、负数/null→`尚未收到数据` |
+| 状态与提示写两套条件 | 主状态栏与 tooltip 各写一份 if/else ⇒ 出现"栏里说已断线、提示说没断线"的自相矛盾。**先算 `level` 单一状态源，文本与提示都从它派生** |
+| 原生 `title` 每轮赋值会闪 | 2 秒轮询里重写 `title`，浏览器销毁重建 tooltip ⇒ 弹框闪。修法：内容不变不写 + `mouseenter` 冻结、`mouseleave` 恢复 |
+| 状态不宜过多 | 7 级合并为 3 态（绿=能信 / 橙=数据不新 / 红=根本没连上），原因下沉到 tooltip。**橙红必须分开**：一个去看设备，一个去看网络 |
+| 冗余标签 | 头部 `connStatus`（已连接/未连接）与 `dataStatus` 判定条件完全重叠，属同一件事显示两遍，已删 |
 
 ### 10.4 报表 / Excel
 
@@ -531,21 +529,15 @@ TIT 温度 / FIT 流量 / PIT 压力 / IIAS 电流 / LIT 液位 / AIT 分析仪 
 
 | 日期 | 事件 |
 |---|---|
-| 2026-03-26 | 项目启动，架构设计 |
-| 2026-03-31 | 确认不支持 Read → 改 Subscription；asyncua 替换 opcua |
-| 2026-04-01/02 | SQLite 历史库 v4.0.0；调度器重构；NSSM 注册服务；Python 3.14→3.13 |
-| 2026-05-21 | 项目重建（新工作区），Dashboard + 历史查询 + 报表导出 |
-| 2026-05-22 | Tailscale 组网；修复开机自启失败 |
-| 2026-05-25 | 历史保留 7→365 天 |
-| 2026-06-02/05 | 轮询优化；稳态提取四阶段状态机；登录鉴权；V1.2 |
-| 2026-06-14 | JWT 鉴权 V1.3 正式版；browse_nodes 降级；NSSM 重建 |
-| 2026-06-19 | 电机预测维护报告 V4.7 |
+| 2026-03-26 ~ 04-24 | 启动与架构；确认不支持 Read → 改 Subscription，asyncua 替换 opcua；SQLite v4.0.0；调度器重构；NSSM 服务；Python 3.14→3.13 |
+| 2026-05-21/22/25 | 项目重建（新工作区）；Dashboard + 历史查询 + 报表导出；Tailscale 组网；修复开机自启失败；历史保留 7→365 天 |
+| 2026-06-02 ~ 06-19 | 轮询优化；稳态提取四阶段状态机；登录鉴权 V1.2→V1.3（JWT + browse 降级 + NSSM 重建）；电机预测维护报告 V4.7 |
 | 2026-06-30 | Dashboard V1.4（登录闪烁 + 缓存修复） |
 | 2026-10-09 | 报表三层修复；分钟报表 V3 分桶上线；JWT 接入 settings；工作区清理；记忆三合一 |
 | 2026-10-12 | Dashboard V2 上线，V1.4 冻结；位点表结构与订阅规则定型 |
-| 2026-10-15 | 看板账号体系（users.db + scrypt + TOTP） |
-| 2026-10-16 | 敏感信息边界；凭据铁律；git filter-repo 清洗 |
-| 2026-10-19 | OPC UA 写值实测失败，全部回滚 |
+| 2026-10-15 | 看板账号体系（users.db + scrypt + TOTP）；安全加固把监听收窄到 127.0.0.1 并移除防火墙 8000 |
+| 2026-10-16 | 敏感信息边界；凭据铁律；git filter-repo 清洗（111 commit，125MB→4.1MB） |
+| 2026-10-19 | OPC UA 写值实测失败（BadNotWritable），全部回滚 |
 | 2026-10-21 | 重连策略优化上线（120s + 阶梯退避 + Session 满软化） |
-| 2026-10-22 | Tailscale 无人值守加固（unattended / 密钥永不过期 / 崩溃拉起 / 关自动安装 / 隐藏托盘）；`--host` 改 127.0.0.1 + Serve 反代 |
-| 2026-10-23 | 记忆精简归档（89.9KB → 本文件）；更正"NSSM 退出码 2 不重启"的错误结论 |
+| 2026-10-22 | Tailscale 无人值守加固；`--host` 改 127.0.0.1 + Serve 反代 |
+| 2026-10-23 | 记忆精简归档；更正"NSSM 退出码 2 不重启"的错误结论 |

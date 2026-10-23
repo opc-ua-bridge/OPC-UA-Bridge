@@ -14,6 +14,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; b
 .header .status { font-size: 12px; padding: 4px 10px; border-radius: 12px; }
 .header .status.online { background: #1a3a1a; color: var(--green); }
 .header .status.offline { background: #3a1a1a; color: var(--red); }
+.header .status.pending { background: #3a2f1a; color: var(--orange); }
 .main { padding: 16px 24px; display: flex; flex-direction: column; gap: 16px; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
 .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; cursor: pointer; transition: border-color 0.15s; }
@@ -289,8 +290,7 @@ table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
 <div class="header">
   <h1>YMT 数字化看板 <span style="font-size:12px;color:var(--green);font-weight:normal;background:#1a2a1a;border-radius:4px;padding:2px 8px;margin-left:8px">V2.0</span><span style="font-size:11px;color:var(--text2);margin-left:8px;opacity:0.7">Powered by ZhangJiaqi</span></h1>
   <div style="display:flex;gap:8px;align-items:center">
-    <span class="status" id="connStatus">连接中...</span>
-    <span class="status" id="dataStatus" title="数据新鲜度：断链后心跳停写，该值会持续变大">数据 --</span>
+    <span class="status pending" id="dataStatus" title="采集状态：正在获取…">● 正在连接…</span>
     <span id="acctWho" style="font-size:12px;color:var(--text2)"></span>
     <button class="hdr-btn" onclick="openAcctSelf()" title="修改密码 / 绑定动态口令">账号设置</button>
     <button class="hdr-btn" id="btnUserMgmt" style="display:none" onclick="openUserMgmt()" title="新建 / 删除账号">用户管理</button>
@@ -1212,6 +1212,31 @@ function fmtDur(sec) {
   if (s > 0 || out === '') out += s + '秒';
   return out;
 }
+
+// 相对时长的通俗表达，返回 null 表示「未知 / 从未发生」，由调用方决定怎么描述。
+// 取整规则（区间左闭右开）：[0,1)秒→刚刚，[1,2)秒→1 秒前，[2,3)秒→2 秒前，依此类推。
+// 用 Math.floor 保证 0.9 秒算「刚刚」而不是「1 秒前」。
+// 注意：不要改上面的 fmtDur 本体——它 sec<=0 → '-' 的行为被 6 处故障时长展示依赖。
+function fmtAge(sec) {
+  if (sec === null || sec === undefined || sec === '') return null;
+  const s = Math.floor(Number(sec));
+  if (isNaN(s) || s < 0) return null;
+  if (s === 0) return '刚刚';
+  return fmtDur(s) + '前';
+}
+
+// 后端 collect_status 的中文说法
+function fmtCollectStatus(st) {
+  if (!st) return '未知';
+  if (st === 'active') return '正常采集中';
+  if (st === 'waiting_first_push') return '已连接，等待首批数据';
+  if (st === 'push_timeout') return '数据推送超时';
+  if (st === 'reconnecting') return '正在重连';
+  const m = /^backoff\((\d+)s\)$/.exec(st);
+  if (m) return '重连等待中（' + m[1] + ' 秒后重试）';
+  return '未知';
+}
+
 const RANGE_RECOMMEND = { '1h': 30, 'today': 300, 'yesterday': 300, '7d': 1800 };
 function setQuickRange(range) {
   if (range === 'custom') { markQr('custom'); updateEstimate(); return; }
@@ -1726,36 +1751,66 @@ async function pollRealtime() {
   try {
     const healthResp = await authFetch(API.health);
     const health = await healthResp.json();
-    const s = document.getElementById('connStatus');
-    if (s) {
-      if (health.opcua_connected) { s.textContent = '● 已连接'; s.className = 'status online'; }
-      else { s.textContent = '● 未连接'; s.className = 'status offline'; }
-    }
 
-    // 数据新鲜度：用 cache_freshness（心跳写入的缓存新鲜度）。
-    // 断链后心跳停写 → 该值持续变大；而「值确实没变」时心跳照写 → 该值始终很小，不会误报。
-    // 注意别用 push_age 判断断链：数据静止时它也会涨，那是正常现象不是故障。
+    // dataStatus 两个时间字段的语义（别混用）：
+    //   cache_freshness_seconds = 最后一次写缓存距今，系统活着它就一直很小 → 用来判断「系统是否断链」
+    //   push_age_seconds        = 最后一次数值变化距今，设备静止时它会一直涨 → 用来判断「设备是否在动」，不能当断链依据
     const dstat = document.getElementById('dataStatus');
     if (dstat) {
       const freshRaw = Number(health.cache_freshness_seconds);
       const fresh = isNaN(freshRaw) ? -1 : freshRaw;
       const pushRaw = Number(health.push_age_seconds);
       const push = isNaN(pushRaw) ? -1 : pushRaw;
-      const freshTxt = fresh < 0 ? '-' : (fresh === 0 ? '刚刚' : fmtDur(fresh) + '前');
       const st = health.collect_status || '';
-      if (!health.opcua_connected || st === 'push_timeout') {
-        dstat.textContent = '⚠ 采集中断 · 数据 ' + freshTxt;
-        dstat.className = 'status offline';
-      } else if (fresh > 30) {
-        dstat.textContent = '⚠ 数据停滞 ' + fmtDur(fresh);
-        dstat.className = 'status offline';
-      } else {
-        dstat.textContent = '● 实时 ' + freshTxt;
-        dstat.className = 'status online';
+      // 状态分级：只保留 3 种一眼能懂的状态，并作为唯一状态源（主文本与提示都从它派生）。
+      //   绿 = 数据能信 / 橙 = 可能不再更新 / 红 = 根本没连上、数据不可信
+      // 具体原因（重连中、等待首批、写入卡住、数值静默）全部收进悬浮提示，不占主状态栏。
+      const PUSH_SILENT = 300;   // 超过此时长没有任何点位数值变化 → 视为数据未更新（秒）
+      let level;
+      if (!health.opcua_connected || st === 'push_timeout') level = 'offline';
+      else if (st === 'waiting_first_push' || fresh < 0 || fresh > 30 || push > PUSH_SILENT) level = 'nodata';
+      else level = 'ok';
+
+      const LEVEL_UI = {
+        offline: ['⚠ 连接已断开', 'status offline'],
+        nodata:  ['⚠ 数据未更新', 'status pending'],
+        ok:      ['● 采集正常', 'status online']
+      };
+      dstat.textContent = LEVEL_UI[level][0];
+      dstat.className = LEVEL_UI[level][1];
+
+      // 悬浮提示：一行只说一件事。原因只在异常时补充，正常态保持两行。
+      //   采集状态 = 桥接器当前在做什么（后端 collect_status 的中文翻译）
+      //   数值变化 = 数据还在不在动
+      const lines = [
+        '采集状态：' + fmtCollectStatus(st),
+        '数值变化：' + (fmtAge(push) || '尚未收到数据')
+      ];
+      if (level === 'offline') {
+        lines.push('说明：桥接器连不上 OPC 服务器，下方数据不是最新的。');
+      } else if (level === 'nodata') {
+        // 写入卡住比「值没变化」更严重，优先说明
+        if (fresh > 30) {
+          lines.push('说明：连接正常，但数据已' + fmtDur(fresh) + '未写入数据库。');
+        } else if (push > PUSH_SILENT) {
+          lines.push('说明：连接正常，但 ' + fmtDur(push) + '没有数值变化（设备可能停机或停稳，数值不变时服务器不会推送）。');
+        } else {
+          lines.push('说明：已连接，正在等待第一批数据。');
+        }
       }
-      dstat.title = '数据新鲜度(心跳缓存)=' + (fresh < 0 ? '-' : fmtDur(fresh))
-        + '；值上次变化距今=' + (push < 0 ? '-' : fmtDur(push))
-        + '（长时间不变属正常静止，不是断链）；采集状态=' + st;
+      // 原生 tooltip 在 title 被重新赋值时会销毁重建，表现为「每 2 秒闪一下」。
+      // 所以：① 内容没变就不写；② 鼠标悬停期间冻结 title，显示悬停那一刻的内容，静止不闪。
+      const tip = lines.join('\n');
+      dstat.dataset.tip = tip;
+      if (!dstat._tipBound) {
+        dstat._tipBound = true;
+        // 悬停瞬间补上最新内容（此后冻结，直到鼠标移开）
+        dstat.addEventListener('mouseenter', function () {
+          const t = this.dataset.tip;
+          if (t && this.title !== t) this.title = t;
+        });
+      }
+      if (!dstat.matches(':hover') && dstat.title !== tip) dstat.title = tip;
     }
 
     if (!BATCH_NODES.length) return;
@@ -1779,10 +1834,15 @@ async function pollRealtime() {
       }
     }
   } catch (e) {
-    const s = document.getElementById('connStatus');
-    if (s) { s.textContent = '● 断开'; s.className = 'status offline'; }
     const d2 = document.getElementById('dataStatus');
-    if (d2) { d2.textContent = '⚠ 服务无响应'; d2.className = 'status offline'; }
+    if (d2) {
+      d2.textContent = '⚠ 服务无响应';
+      d2.className = 'status offline';
+      // 与正常路径同样处理：内容没变不写、悬停期间不写，避免 tooltip 闪烁
+      const t2 = '采集状态：无法连接后端服务';
+      d2.dataset.tip = t2;
+      if (!d2.matches(':hover') && d2.title !== t2) d2.title = t2;
+    }
   }
 }
 async function queryHistory() {
