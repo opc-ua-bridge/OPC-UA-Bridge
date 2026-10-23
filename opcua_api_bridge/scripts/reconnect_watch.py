@@ -21,6 +21,17 @@ OPC UA 重连耗时守望者（只读分析，不碰服务）
 3. 计算间隔，并按本次重连实际走的退避阶梯判读属于哪一档
 4. 统计 session_full_retry / session_full_fatal（新软化策略的关键观测项）
 5. 支持增量：状态文件记住已处理到哪一行，**只报告新增事件**
+6. 顺带体检 Tailscale 后端状态（见下）
+
+Tailscale 体检的由来
+--------------------
+外网 Dashboard 走 `tailscale serve` 反代到 localhost:8000，所以 tailscaled 是外网入口的
+唯一依赖。但它的**崩溃**会被 Windows SCM 自动拉起（实测 10-22 14:12 事件 7031 后 60s 恢复），
+Serve 规则也存在 state 里、重启自动恢复，节点密钥无到期时间 —— 因此**不需要监控进程存活**。
+
+真正的盲区只剩一种：进程活着、SCM 无感、但 tailnet 不通（账号被移出、后端未起、
+Serve 规则丢失）。本脚本只查这一层，异常时在报告里追加一行 [WARN]，正常时**不输出任何内容**，
+因此不影响增量模式的原有判读。
 
 用法
 ----
@@ -34,6 +45,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -55,6 +67,9 @@ LADDER = [
     (560, "第四档(500s)", "连续失败，退避到最保守的 500s 档 —— 需关注为何连不上"),
     (10 ** 9, "超预期(>560s)", "可能中途进入了 CONNECT_FAIL_BACKOFF(1800s)，需人工查"),
 ]
+
+# Tailscale 客户端（外网 Dashboard 入口依赖）。找不到就静默跳过，不影响重连报告。
+TAILSCALE_EXE = r"C:\Program Files\Tailscale\tailscale.exe"
 
 
 def parse_ts(s: str) -> datetime | None:
@@ -158,6 +173,59 @@ def fmt_local(dt: datetime) -> str:
     return dt.astimezone(timezone(timedelta(hours=8))).strftime("%m-%d %H:%M:%S")
 
 
+def check_tailscale(timeout: int = 8) -> tuple[bool, str]:
+    """体检 Tailscale 后端。
+
+    只查 SCM 自愈覆盖不到的一层：进程活着但 tailnet 不通。
+    返回 (ok, msg)。ok=True 时 msg 为空；环境里没有 tailscale 也返回 True（不适用）。
+    """
+    exe = TAILSCALE_EXE if os.path.exists(TAILSCALE_EXE) else "tailscale"
+    try:
+        r = subprocess.run(
+            [exe, "status", "--json"],
+            capture_output=True, text=True, timeout=timeout,
+            encoding="utf-8", errors="replace",
+        )
+    except FileNotFoundError:
+        return True, ""  # 未安装 Tailscale：纯局域网部署，本条不适用
+    except subprocess.TimeoutExpired:
+        return False, f"`tailscale status` 超过 {timeout}s 无响应，tailscaled 可能卡死"
+    except Exception:
+        return True, ""  # 其他异常不误报，保持巡检输出干净
+
+    if r.returncode != 0:
+        err = (r.stderr or r.stdout or "").strip().replace("\n", " ")[:120]
+        return False, f"`tailscale status` 失败(rc={r.returncode})：{err}"
+
+    try:
+        d = json.loads(r.stdout)
+    except Exception:
+        return False, "`tailscale status --json` 输出无法解析"
+
+    state = d.get("BackendState") or "?"
+    online = (d.get("Self") or {}).get("Online")
+    if state != "Running":
+        return False, f"BackendState={state}（预期 Running）—— tailnet 未连上，外网入口不可用"
+    if online is False:
+        return False, "BackendState=Running 但 Self.Online=False —— 本机在 tailnet 上未生效"
+
+    # 次级检查：Serve 规则丢失时 BackendState 仍是 Running，属真正的静默失效。
+    # 只在命令明确返回且内容里找不到 proxy 映射时报警，避免老版本/无输出造成误报。
+    try:
+        r2 = subprocess.run(
+            [exe, "serve", "status"],
+            capture_output=True, text=True, timeout=timeout,
+            encoding="utf-8", errors="replace",
+        )
+        out = (r2.stdout or "").strip()
+        if r2.returncode == 0 and out and "proxy" not in out.lower():
+            return False, "Tailscale Serve 规则缺失（后端正常但无 proxy 映射）—— 外网入口不可用"
+    except Exception:
+        pass
+
+    return True, ""
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="OPC UA 重连耗时守望者")
     ap.add_argument("--all", action="store_true", help="全量重放历史（不读增量状态）")
@@ -175,10 +243,13 @@ def main() -> int:
         since = max(since, d_since) if since else d_since
 
     events, last_ts = load_events(since)
+    ts_ok, ts_msg = check_tailscale()
     if not events:
         print("[INFO] 区间内没有重连相关事件 —— 链路健康，无需关注。")
+        if not ts_ok:
+            print(f"[WARN] Tailscale 异常：{ts_msg}")
         if last_ts:
-            save_state(last_ts)
+            save_state(last_ts, {"last_count": state.get("last_count", 0)})
         return 0
 
     pairs = pair_events(events)
@@ -256,6 +327,11 @@ def main() -> int:
     else:
         print("  区间内无新逻辑生效后的重连样本 —— 策略效果待下次断链验证。")
     print("=" * 78)
+
+    if not ts_ok:
+        print()
+        print(f"[WARN] Tailscale 异常：{ts_msg}")
+        print("       （外网 Dashboard 入口依赖 tailscale serve，与本报告的重连结论无关）")
 
     if last_ts:
         save_state(last_ts, {"last_count": len(pairs)})

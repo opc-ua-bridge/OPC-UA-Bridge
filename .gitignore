@@ -59,6 +59,8 @@ output/
 # 目录形式 .bak/ 与带时间戳的文件形式 client.py.bak_YYYYMMDD_HHMMSS 都要排除
 .bak/
 *.bak_*
+# 记忆归档前的完整备份（.bak.YYYYMMDD-HHMM 形式，只存本地便于回溯）
+.workbuddy/memory/*.bak.*
 
 # ===== 账号库（含 TOTP 密钥，绝不能进 Git）=====
 # data/ 与 *.db 已在上面排除，此处再显式写一遍防止误删规则
