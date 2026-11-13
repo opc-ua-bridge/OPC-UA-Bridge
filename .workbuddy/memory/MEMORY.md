@@ -558,3 +558,31 @@ TIT 温度 / FIT 流量 / PIT 压力 / IIAS 电流 / LIT 液位 / AIT 分析仪 
 | 2026-10-21 | 重连策略优化上线（120s + 阶梯退避 + Session 满软化） |
 | 2026-10-22 | Tailscale 无人值守加固；`--host` 改 127.0.0.1 + Serve 反代 |
 | 2026-10-23 | 记忆精简归档；更正"NSSM 退出码 2 不重启"的错误结论 |
+| 2026-11-10 | 新增 `docs/换厂同步项目代办.md`；推送受网络 DPI 干扰，换网后成功 |
+| 2026-11-13 | 看板报表导出（V1.6 / dashboard_v3 / web_report.py）上线并验收通过；NSSM 切到 main_v1_6 |
+
+---
+
+## 15. 报表导出 V1.6 / V3（2026-11-13 验收通过，已冻结）
+
+**架构**：`/dashboard` → `dashboard_v3.html` 顶部「报表导出」弹窗（年/月必填、日可选、间隔 1~120min）→ `POST /api/v1/reports` 建任务 → 1s 轮询 `GET /{job_id}` → `GET /{job_id}/download` Blob 下载。三段式是因为整月最坏约 1300 万单元格 / 47MB / 1~2 分钟，同步请求必被 Tailscale/浏览器超时。重活在线程池 + **独立只读连接**（`file:/D:/...?mode=ro` + `PRAGMA query_only=ON`），不占事件循环、不碰采集写入；值存 `array('d')` 按时间轴索引，内存约 100MB。输出 `reporter/output/web/`（gitignore 的 `output/` 已覆盖）。
+
+**口径**：`web_report.py:query_node` 的 SQL 与 `monthly_report.py` **逐字相同**（`monthly_report_v2.py` 只是复用该函数），按分钟分桶取 `MIN(timestamp)` 首条、过滤 Bad/Error、round 2；时间轴按间隔**抽稀而非区间聚合**。改这段 SQL 前必须与 bat 对照，否则新旧报表对不上。现有 `/api/v1/history/export` 是另一种口径（取离桶起点最近一条），不要混用。
+
+**点位动态性**：sheet 由 `build_sheet_specs()` 从 `config/nodes.py` **每次导出重新读盘**生成（按 `active_groups()` 循环，未分组的 EXTRA_KEEP 归「其他」）。位号清单变更后跑「同步位点.bat」写 `nodes.py`，报表 sheet/列/单位自动同步，无需改代码、无需重启报表侧。注意 `node_id` 前缀写死 `ns=1;s=`（与 `sync_nodes.py` 的 `NS` 一致），换厂改 NS 时列会全空且不报错。
+
+**冻结与切换**：用户 20:49 确认「报表导出功能测试已经正常」→ `main_v1_6.py`、`dashboard_v3.html`、`web_report.py` **成功版本冻结**，后续改动必须新建 V1_7 / V4；`src/opcua_client/client.py` 是共享模块，改它也需版本化副本。NSSM 当前 `-m uvicorn src.api.main_v1_6:app --host 127.0.0.1 --port 8000`；**回退**把模块名改回 `src.api.main_v1_5:app` 再 `net stop/start OPCUABridge`。
+
+**下一步方向**：看板前端点位同步（上传 xlsx → 自动同步位号/报表 sheet/卡片/工序/仪表类型），已定走 **B 零中断软重载**（放弃自动重启：Windows 服务 job object 会连子进程一起杀、NSSM `AppRestartDelay=60000`、且 `schtasks.exe` 被命令安全策略黑名单拦截）。B 的 6 处改动见 `2026-11-13.md`。关键：**展示层不需重启**，只要 `/api/v1/config/nodes` 改独立加载 + 前端重调 `loadConfig()`；「重连」（客户端 `connect()` 重建订阅）≠「重启服务」。
+
+## 16. 经验教训补充（2026-11-13）
+
+- **GitHub 不通先跑判别矩阵**：国内 200 / `api.github.com` 200 / `github.com` 000 / DNS 解析到境内 IP / DoH 真实 IP 直连仍 RST / `ssh -p 443 -T git@ssh.github.com` 通 → 针对 github.com 的 TLS DPI 干扰。SSH 不走 TLS 可绕过（需配密钥并改 SSH remote），不必逐个试代理端口。
+- **禁止起第二个服务实例预览**：`OPCUAClient.start()` 连上历史库就无条件启动 5 个后台任务，会双写 + 重复订阅。验证新版本只能切换后看，或离线只读调引擎产出报表。
+- **自检一律用 `/d/opcua_venv/Scripts/python.exe`**：系统默认 Python 无 openpyxl。
+- **Git Bash `/tmp` ≠ Windows Python 路径**，跨工具传文件用管道 stdin；中文文件名 grep 会假阴性，用 python 解码 `git ls-tree -z`。
+- **SQL/注释类改动要有证明**：SQL 用文本逐字比对 + 值级比对；纯注释改动用「剥离注释与 docstring 后 AST dump 对比」证明逻辑零改动。
+- **`SHEET_SPECS` 从未定义**（注释曾误导，已修正）；扩展 sheet 的真实入口是 `build_sheet_specs()` + `BUILDERS` 注册表。
+- **心跳补点无白名单过滤**：`client.py` 心跳遍历 `_value_cache` 直接写 `source=heartbeat`，任何「删除点位」方案都必须同时清缓存，否则历史库持续产生垃圾行。
+- **虚假位号测试安全**：asyncua 传节点列表时失败项返回 StatusCode 不抛异常，`batch_read()` 从缓存读不抛异常，假位号不污染历史库；卡片显示 `--` + 红框 Bad 属正确结果，测完必须复原。
+- **本仓库调研不要派 Explore 子代理**（曾卡住不返回），直接 Bash/Read 更快。
