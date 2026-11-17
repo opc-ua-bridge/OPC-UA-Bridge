@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-位点清单同步工具（表格驱动）
+点位清单同步工具（表格驱动）
 ==================================================
-唯一权威来源 = 位点清单 Excel 表格（每个 sheet = 一个工序分组）
+唯一权威来源 = 点位清单 Excel 表格（每个 sheet = 一个工段分组）
 
 设计原则
 --------
@@ -35,7 +35,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BRIDGE = os.path.dirname(HERE)
 sys.path.insert(0, BRIDGE)
 
-DEFAULT_TABLE = os.path.join(BRIDGE, 'config', '位点清单.xlsx')
+DEFAULT_TABLE = os.path.join(BRIDGE, 'config', '点位清单.xlsx')
 NODES_OUT = os.path.join(BRIDGE, 'config', 'nodes.py')
 BASELINE_OUT = os.path.join(BRIDGE, 'config', 'active_baseline.txt')
 SNAPSHOT_DIR = os.path.join(BRIDGE, 'config', 'history')
@@ -73,7 +73,7 @@ def sync_snapshot(src_table):
         # 旧版归档，避免历史版本丢失
         os.makedirs(SNAPSHOT_DIR, exist_ok=True)
         stamp = time.strftime('%Y%m%d-%H%M%S')
-        old = os.path.join(SNAPSHOT_DIR, '位点清单.%s.xlsx' % stamp)
+        old = os.path.join(SNAPSHOT_DIR, '点位清单.%s.xlsx' % stamp)
         shutil.copy2(DEFAULT_TABLE, old)
         note = '基准表已更新，旧版归档至 config/history/%s.xlsx' % stamp
     else:
@@ -123,7 +123,7 @@ def read_table(path):
     import openpyxl
 
     if not os.path.exists(path):
-        raise SystemExit('[ERROR] 找不到位点清单表格：%s' % path)
+        raise SystemExit('[ERROR] 找不到点位清单表格：%s' % path)
 
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     groups = OrderedDict()
@@ -248,7 +248,7 @@ def build_report(groups, cur):
 def print_report(groups, rows, keep, add, drop, cur):
     W = 64
     print('=' * W)
-    print('  位点清单同步 - 对账报告')
+    print('  点位清单同步 - 对账报告')
     print('=' * W)
 
     print()
@@ -324,9 +324,9 @@ def write_nodes(groups, only_groups=None, cur=None, keep_extra=None, only_nodes=
     lines = []
     lines.append('# -*- coding: utf-8 -*-')
     lines.append('"""')
-    lines.append('OPC UA 位点清单（自动生成，请勿手工编辑）')
+    lines.append('OPC UA 点位清单（自动生成，请勿手工编辑）')
     lines.append('')
-    lines.append('本文件由 scripts/sync_nodes.py 依据位点清单 Excel 自动生成。')
+    lines.append('本文件由 scripts/sync_nodes.py 依据点位清单 Excel 自动生成。')
     lines.append('修改位点请改Excel 表格后重新运行同步工具，不要直接改本文件。')
     lines.append('')
     lines.append('结构：GROUPS[分组名] = {')
@@ -352,7 +352,7 @@ def write_nodes(groups, only_groups=None, cur=None, keep_extra=None, only_nodes=
     lines.append('}')
     lines.append('')
     lines.append('# ── 仪表单位（仅作展示元信息，绝不参与订阅）──────────────')
-    lines.append('# 来源：位点清单表格的「单位」列。带「仪表」前缀的列才是订阅点位，')
+    lines.append('# 来源：点位清单表格的「单位」列。带「仪表」前缀的列才是订阅点位，')
     lines.append('# 单位列只用于看板/报表显示，订阅逻辑不得读取本字典。')
     lines.append('UNITS = {')
     for gname, g in sel.items():
@@ -449,8 +449,8 @@ def write_nodes(groups, only_groups=None, cur=None, keep_extra=None, only_nodes=
 
 # --------------------------------------------------------------------------- #
 def main():
-    ap = argparse.ArgumentParser(description='位点清单同步工具')
-    ap.add_argument('--table', default=DEFAULT_TABLE, help='位点清单 Excel 路径')
+    ap = argparse.ArgumentParser(description='点位清单同步工具')
+    ap.add_argument('--table', default=DEFAULT_TABLE, help='点位清单 Excel 路径')
     ap.add_argument('--apply', action='store_true', help='写出 config/nodes.py')
     ap.add_argument('--dry-groups', default='', help='只纳入这些分组（逗号分隔）')
     ap.add_argument('--keep-extra', default='', help='额外保留的节点（逗号分隔），如FIQ_05R301F01.OUT')

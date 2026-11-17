@@ -25,6 +25,7 @@ import sqlite3
 import sys
 import time
 import logging
+from logging.handlers import RotatingFileHandler
 import signal
 import urllib.request
 import urllib.error
@@ -95,22 +96,39 @@ def get_access_token(username: str, password: str, timeout: int = 10):
 
 
 # ── 日志配置 ───────────────────────────────────────
+# scheduler.log / alert.log 由本进程直接写，NSSM 的 AppRotate* 只管 stdout/stderr，
+# 历史曾各涨到约 500MB。这里按大小轮转，单文件 50MB，保留 5 份。
 
 LOG_DIR = ROOT / "reporter"
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+LOG_MAX_BYTES = 50 * 1024 * 1024
+LOG_BACKUP_COUNT = 5
+LOG_FORMAT = "%(asctime)s [%(levelname)s] %(message)s"
+
+
+def _rotating_log_handler(filename: str) -> RotatingFileHandler:
+    handler = RotatingFileHandler(
+        LOG_DIR / filename,
+        maxBytes=LOG_MAX_BYTES,
+        backupCount=LOG_BACKUP_COUNT,
+        encoding="utf-8",
+    )
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    return handler
+
 
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
+    format=LOG_FORMAT,
     handlers=[
         logging.StreamHandler(),
-        logging.FileHandler(LOG_DIR / "scheduler.log", encoding="utf-8"),
+        _rotating_log_handler("scheduler.log"),
     ],
 )
 logger = logging.getLogger(__name__)
 
-alert_handler = logging.FileHandler(LOG_DIR / "alert.log", encoding="utf-8")
+alert_handler = _rotating_log_handler("alert.log")
 alert_handler.setLevel(logging.WARNING)
-alert_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
 logger.addHandler(alert_handler)
 
 # ── 配置 ───────────────────────────────────────────

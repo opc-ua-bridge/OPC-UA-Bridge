@@ -1,0 +1,331 @@
+{
+  "schema_version": 2,
+  "description": "由 config/电机测点表.xlsx 导入生成。表格是真相源：表内没有的电机被删除，空单元格 = 该测点不存在。请勿手工编辑本文件，改表格后重新运行导入脚本。",
+  "source_table": "config\\电机测点表.xlsx",
+  "node": {
+    "ns": 1,
+    "prefix": "IIAS_",
+    "suffix": ".PV",
+    "template": "ns={ns};s={prefix}{id}{suffix}",
+    "err_suffix": ".ERR",
+    "speed_template": "ZZT_{id}Z01.VALUE"
+  },
+  "defaults": {
+    "rated_kw": 11.0,
+    "rated_voltage_v": 380.0,
+    "power_factor": 0.85,
+    "efficiency": 0.88,
+    "rated_current_a": 22.3,
+    "stopped_threshold_a": 1.0,
+    "current_report_stopped_threshold_a": 0.5
+  },
+  "kinds": {
+    "转速": {
+      "code": "speed",
+      "unit": "r/min",
+      "label": "搅拌转速"
+    },
+    "电流": {
+      "code": "current",
+      "unit": "A",
+      "label": "电流"
+    },
+    "频率": {
+      "code": "frequency",
+      "unit": "Hz",
+      "label": "频率"
+    },
+    "振动": {
+      "code": "vibration",
+      "unit": "mm/s",
+      "label": "振动"
+    },
+    "温度": {
+      "code": "temperature",
+      "unit": "℃",
+      "label": "温度"
+    }
+  },
+  "motors": [
+    {
+      "id": "05A102",
+      "label": "05A102",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIAS_05A102.PV",
+      "short_name": "IIAS_05A102.PV",
+      "err_short_name": "IIAS_05A102.ERR",
+      "speed_short_name": "ZZT_05A102Z01.VALUE",
+      "points": {
+        "speed": {
+          "label": "搅拌转速",
+          "node_id": "ns=1;s=ZZT_05A102Z01.VALUE",
+          "short_name": "ZZT_05A102Z01.VALUE",
+          "unit": "r/min"
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIAS_05A102.PV",
+          "short_name": "IIAS_05A102.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "05A103",
+      "label": "05A103",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIAS_05A103.PV",
+      "short_name": "IIAS_05A103.PV",
+      "err_short_name": "IIAS_05A103.ERR",
+      "speed_short_name": "ZZT_05A103Z01.VALUE",
+      "points": {
+        "speed": {
+          "label": "搅拌转速",
+          "node_id": "ns=1;s=ZZT_05A103Z01.VALUE",
+          "short_name": "ZZT_05A103Z01.VALUE",
+          "unit": "r/min"
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIAS_05A103.PV",
+          "short_name": "IIAS_05A103.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "05A104",
+      "label": "05A104",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIAS_05A104.PV",
+      "short_name": "IIAS_05A104.PV",
+      "err_short_name": "IIAS_05A104.ERR",
+      "speed_short_name": "ZZT_05A104Z01.VALUE",
+      "points": {
+        "speed": {
+          "label": "搅拌转速",
+          "node_id": "ns=1;s=ZZT_05A104Z01.VALUE",
+          "short_name": "ZZT_05A104Z01.VALUE",
+          "unit": "r/min"
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIAS_05A104.PV",
+          "short_name": "IIAS_05A104.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "05A105",
+      "label": "05A105",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIAS_05A105.PV",
+      "short_name": "IIAS_05A105.PV",
+      "err_short_name": "IIAS_05A105.ERR",
+      "speed_short_name": "ZZT_05A105Z01.VALUE",
+      "points": {
+        "speed": {
+          "label": "搅拌转速",
+          "node_id": "ns=1;s=ZZT_05A105Z01.VALUE",
+          "short_name": "ZZT_05A105Z01.VALUE",
+          "unit": "r/min"
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIAS_05A105.PV",
+          "short_name": "IIAS_05A105.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "05A106",
+      "label": "05A106",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIAS_05A106.PV",
+      "short_name": "IIAS_05A106.PV",
+      "err_short_name": "IIAS_05A106.ERR",
+      "speed_short_name": "ZZT_05A106Z01.VALUE",
+      "points": {
+        "speed": {
+          "label": "搅拌转速",
+          "node_id": "ns=1;s=ZZT_05A106Z01.VALUE",
+          "short_name": "ZZT_05A106Z01.VALUE",
+          "unit": "r/min"
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIAS_05A106.PV",
+          "short_name": "IIAS_05A106.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "05A107",
+      "label": "05A107",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIAS_05A107.PV",
+      "short_name": "IIAS_05A107.PV",
+      "err_short_name": "IIAS_05A107.ERR",
+      "speed_short_name": "ZZT_05A107Z01.VALUE",
+      "points": {
+        "speed": {
+          "label": "搅拌转速",
+          "node_id": "ns=1;s=ZZT_05A107Z01.VALUE",
+          "short_name": "ZZT_05A107Z01.VALUE",
+          "unit": "r/min"
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIAS_05A107.PV",
+          "short_name": "IIAS_05A107.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "05A108",
+      "label": "05A108",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIAS_05A108.PV",
+      "short_name": "IIAS_05A108.PV",
+      "err_short_name": "IIAS_05A108.ERR",
+      "speed_short_name": "ZZT_05A108Z01.VALUE",
+      "points": {
+        "speed": {
+          "label": "搅拌转速",
+          "node_id": "ns=1;s=ZZT_05A108Z01.VALUE",
+          "short_name": "ZZT_05A108Z01.VALUE",
+          "unit": "r/min"
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIAS_05A108.PV",
+          "short_name": "IIAS_05A108.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "05A109",
+      "label": "05A109",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIAS_05A109.PV",
+      "short_name": "IIAS_05A109.PV",
+      "err_short_name": "IIAS_05A109.ERR",
+      "speed_short_name": "ZZT_05A109Z01.VALUE",
+      "points": {
+        "speed": {
+          "label": "搅拌转速",
+          "node_id": "ns=1;s=ZZT_05A109Z01.VALUE",
+          "short_name": "ZZT_05A109Z01.VALUE",
+          "unit": "r/min"
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIAS_05A109.PV",
+          "short_name": "IIAS_05A109.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "05A110",
+      "label": "05A110",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIAS_05A110.PV",
+      "short_name": "IIAS_05A110.PV",
+      "err_short_name": "IIAS_05A110.ERR",
+      "speed_short_name": "ZZT_05A110Z01.VALUE",
+      "points": {
+        "speed": {
+          "label": "搅拌转速",
+          "node_id": "ns=1;s=ZZT_05A110Z01.VALUE",
+          "short_name": "ZZT_05A110Z01.VALUE",
+          "unit": "r/min"
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIAS_05A110.PV",
+          "short_name": "IIAS_05A110.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "05A111",
+      "label": "05A111",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIAS_05A111.PV",
+      "short_name": "IIAS_05A111.PV",
+      "err_short_name": "IIAS_05A111.ERR",
+      "speed_short_name": "ZZT_05A111Z01.VALUE",
+      "points": {
+        "speed": {
+          "label": "搅拌转速",
+          "node_id": "ns=1;s=ZZT_05A111Z01.VALUE",
+          "short_name": "ZZT_05A111Z01.VALUE",
+          "unit": "r/min"
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIAS_05A111.PV",
+          "short_name": "IIAS_05A111.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    }
+  ]
+}

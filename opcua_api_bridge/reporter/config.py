@@ -6,10 +6,10 @@
 import sys
 from pathlib import Path
 
-# ── 位点清单来源 ───────────────────────────────
+# ── 点位清单来源 ───────────────────────────────
 # 位点定义不再写死在本文件，统一由 config/nodes.py 提供。
-# 该文件由 scripts/sync_nodes.py 依据「位点清单.xlsx」自动生成，
-# 修改位点请改 Excel 表格后运行 同步位点.bat，不要直接编辑本文件或 nodes.py。
+# 该文件由 scripts/sync_nodes.py 依据「点位清单.xlsx」自动生成，
+# 修改点位请在看板前端「🔄 点位同步」导入新清单，不要直接编辑本文件或 nodes.py。
 _CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
 if str(_CONFIG_DIR) not in sys.path:
     sys.path.insert(0, str(_CONFIG_DIR))
@@ -20,7 +20,7 @@ try:
 except Exception as exc:  # pragma: no cover - 仅在 nodes.py 缺失时触发
     raise RuntimeError(
         "无法加载 config/nodes.py（%s）。"
-        "请运行 同步位点.bat 从位点清单表格重新生成。" % exc
+        "请在看板前端「🔄 点位同步」重新导入点位清单。" % exc
     )
 
 REPORT_CONFIG = {

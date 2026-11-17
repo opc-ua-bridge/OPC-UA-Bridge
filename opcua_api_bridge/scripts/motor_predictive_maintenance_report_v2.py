@@ -42,6 +42,8 @@ import re
 from collections import defaultdict
 from datetime import datetime, timedelta
 
+from motor_config import default_rated_current, motor_nodes
+
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 配置
@@ -52,21 +54,10 @@ PROJECT_DIR = os.path.abspath(os.path.join(BASE_DIR, ".."))
 DB_PATH = os.path.join(PROJECT_DIR, "data", "history.db")
 REPORT_DIR = os.path.join(PROJECT_DIR, "reports")
 
-# 10 台磺化釜搅拌电机（完整 NodeID，匹配 SQLite 表名）
-MOTOR_NODES = [
-    "ns=1;s=IIAS_05A102.PV",
-    "ns=1;s=IIAS_05A103.PV",
-    "ns=1;s=IIAS_05A104.PV",
-    "ns=1;s=IIAS_05A105.PV",
-    "ns=1;s=IIAS_05A106.PV",
-    "ns=1;s=IIAS_05A107.PV",
-    "ns=1;s=IIAS_05A108.PV",
-    "ns=1;s=IIAS_05A109.PV",
-    "ns=1;s=IIAS_05A110.PV",
-    "ns=1;s=IIAS_05A111.PV",
-]
+# 电机清单来自 config/motors.json（本文件已停用，仅为历史判据回溯保持一致）
+MOTOR_NODES = motor_nodes()
 
-MOTOR_RATED_CURRENT_A = 22.0  # 铭牌额定电流 (仅回退使用)
+MOTOR_RATED_CURRENT_A = default_rated_current()  # 铭牌额定电流，来自 config/motors.json
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

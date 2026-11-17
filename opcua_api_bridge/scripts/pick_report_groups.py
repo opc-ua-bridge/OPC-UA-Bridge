@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-r"""bat 辅助：把工序编号解析为组名
+r"""bat 辅助：把工段编号解析为组名
 ==================================================
 用法：python scripts\pick_report_groups.py <输入> <输出文件>
 
@@ -47,14 +47,14 @@ for part in pick.split(','):
     if not part:
         continue
     if not part.isdigit():
-        write('[错误] 工序编号必须是数字：%s' % part, 1)
+        write('[错误] 工段编号必须是数字：%s' % part, 1)
     n = int(part)
     if n < 1 or n > len(groups):
-        write('[错误] 工序编号 %d 超出范围（共 %d 个：%s）' % (
+        write('[错误] 工段编号 %d 超出范围（共 %d 个：%s）' % (
             n, len(groups), '、'.join(g for g, _ in groups)), 1)
     out.append(groups[n - 1][0])
 
 if not out:
-    write('[错误] 未解析到有效工序', 1)
+    write('[错误] 未解析到有效工段', 1)
 
 write(','.join(out), 0)

@@ -17,27 +17,19 @@ import sys
 from datetime import datetime, timedelta
 import json
 
+from motor_config import default_stopped_threshold, motor_nodes
+
 # ─── 配置 ────────────────────────────────────────────────────────────────────
 DB_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     "..", "data", "history.db"
 )
 
-MOTOR_NODES = [
-    "ns=1;s=IIAS_05A102.PV",
-    "ns=1;s=IIAS_05A103.PV",
-    "ns=1;s=IIAS_05A104.PV",
-    "ns=1;s=IIAS_05A105.PV",
-    "ns=1;s=IIAS_05A106.PV",
-    "ns=1;s=IIAS_05A107.PV",
-    "ns=1;s=IIAS_05A108.PV",
-    "ns=1;s=IIAS_05A109.PV",
-    "ns=1;s=IIAS_05A110.PV",
-    "ns=1;s=IIAS_05A111.PV",
-]
+# 电机清单来自 config/motors.json：新增 / 删减电机不再改代码
+MOTOR_NODES = motor_nodes()
 
-# 电流低于此值视为停机（A）
-STOPPED_THRESHOLD = 0.5
+# 电流低于此值视为停机（A），可在 motors.json 的 defaults / 单机覆盖
+STOPPED_THRESHOLD = default_stopped_threshold(key="current_report_stopped_threshold_a")
 
 # 报告输出目录
 REPORT_DIR = os.path.join(

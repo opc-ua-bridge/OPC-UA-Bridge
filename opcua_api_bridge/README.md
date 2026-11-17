@@ -13,47 +13,53 @@
       ▼
 [WorkBuddy 分析 / 其他客户端]
 
-辅助服务: Redis (缓存)  Prometheus + Grafana (监控)
+看板: /dashboard （V4）
+生产部署: Windows NSSM（install_service.ps1）；Docker 仅作实验性验证。
 ```
 
 ## 快速启动
 
-### 方式一：本地开发（推荐先用这个验证）
+### 方式一：本地开发 / 验证
 
 ```bash
-# 1. 安装依赖
+# 1. 安装依赖（Python 3.13.x，禁用 3.14）
 pip install -r requirements.txt
 
 # 2. 复制并编辑配置
 cp .env.example .env
-# 修改 OPCUA_ENDPOINT 指向你的 OPC UA 服务器
+# 修改 OPCUA_ENDPOINT；同构厂 OPCUA_SECURITY_* 留空即可
 
-# 3. 启动
-python -m uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload
+# 3. 启动（只监听回环，不暴露局域网）
+python -m uvicorn src.api.main_v1_7:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-浏览器打开 http://localhost:8000/docs 即可看到交互式 API 文档。
+浏览器打开 http://127.0.0.1:8000/dashboard 进入看板；
+http://127.0.0.1:8000/docs 查看交互式 API 文档。
+`src.api.main:app` 是稳定别名，等同于 `src.api.main_v1_7:app`，供历史文档/测试兼容。
 
-### 方式二：Docker Compose（生产推荐）
+### 方式二：Windows 生产部署（推荐）
+
+以管理员身份运行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install_service.ps1
+```
+
+脚本会幂等注册 / 更新 `OPCUABridge` 与 `OPCUAScheduler`，并显式使用
+`src.api.main_v1_7:app` + `127.0.0.1:8000`。已有服务只更新参数，不删除重建。
+
+### 方式三：Docker Compose（实验性，不替代 NSSM）
 
 ```bash
-# 复制配置
-cp .env.example .env
-# 编辑 .env 中的 OPCUA_ENDPOINT、SECRET_KEY 等
-
-# 启动所有服务
-docker compose up -d
-
-# 查看日志
+SECRET_KEY=... DASHBOARD_PASSWORD=... docker compose up -d --build
 docker compose logs -f opcua-bridge
 ```
 
 | 服务 | 地址 |
 |------|------|
-| API  | http://localhost:8000 |
-| API 文档 | http://localhost:8000/docs |
-| Prometheus | http://localhost:9090 |
-| Grafana | http://localhost:3000 (admin/admin) |
+| API | http://127.0.0.1:8000 |
+| API 文档 | http://127.0.0.1:8000/docs |
+| 看板 | http://127.0.0.1:8000/dashboard |
 
 ## 主要 API
 
@@ -110,7 +116,8 @@ pytest --cov=src --cov-report=term-missing
 opcua_api_bridge/
 ├── src/
 │   ├── api/
-│   │   └── main.py          # FastAPI 应用、路由
+│   │   ├── main.py          # 稳定入口别名 → main_v1_7.py
+│   │   └── main_v1_7.py     # 当前活跃 FastAPI 应用、路由
 │   ├── opcua_client/
 │   │   └── client.py        # OPC UA 异步客户端
 │   ├── monitoring/
@@ -122,8 +129,12 @@ opcua_api_bridge/
 │   ├── test_health.py
 │   ├── test_opcua_client.py
 │   └── test_api.py
-├── deployment/
-│   └── prometheus.yml
+├── install_service.ps1      # NSSM 幂等注册脚本
+├── config/
+│   ├── 点位清单.xlsx        # 点位唯一来源
+│   ├── 点位清单_空白模板.xlsx
+│   ├── naming_rules.json    # 仪表前缀 / 故障语义 / ns
+│   └── motors.json          # 电机清单 + 铭牌参数（可任意增减）
 ├── Dockerfile
 ├── docker-compose.yml
 ├── requirements.txt

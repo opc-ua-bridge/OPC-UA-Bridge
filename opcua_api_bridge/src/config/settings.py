@@ -32,8 +32,12 @@ class Settings(BaseSettings):
     OPCUA_ENDPOINT: str = Field(default="opc.tcp://localhost:4840", description="OPC UA 服务器端点")
     OPCUA_USERNAME: str | None = None
     OPCUA_PASSWORD: str | None = None
-    OPCUA_SECURITY_POLICY: str = "Basic256Sha256"
-    OPCUA_SECURITY_MODE: str = "SignAndEncrypt"
+    # 同构厂保持留空 = None/NoSecurity。目标厂要求安全策略时再填，
+    # 并配套填写证书 / 私钥路径；历史版本把这些字段写死但从未生效（P2-18）。
+    OPCUA_SECURITY_POLICY: str | None = None
+    OPCUA_SECURITY_MODE: str | None = None
+    OPCUA_CERT_PATH: str | None = None
+    OPCUA_KEY_PATH: str | None = None
     OPCUA_RECONNECT_DELAY: int = 5  # 秒
     OPCUA_MAX_RECONNECT_ATTEMPTS: int = 3
     
@@ -150,22 +154,38 @@ class Settings(BaseSettings):
             
         return kwargs
     
+    @staticmethod
+    def _clean_security_value(value: str | None) -> str | None:
+        """None / 空串 / off 都视为不启用安全策略。"""
+        if value is None:
+            return None
+        text = str(value).strip()
+        if not text or text.lower() in {"none", "no", "off", "false"}:
+            return None
+        return text
+
     def get_opcua_security_kwargs(self):
-        """获取 OPC UA 安全参数"""
+        """获取 OPC UA 安全参数（未配置时不注入安全策略）"""
         kwargs = {}
-        
+
         if self.OPCUA_USERNAME and self.OPCUA_PASSWORD:
             kwargs.update({
                 "username": self.OPCUA_USERNAME,
                 "password": self.OPCUA_PASSWORD
             })
-            
-        if self.OPCUA_SECURITY_POLICY and self.OPCUA_SECURITY_MODE:
+
+        policy = self._clean_security_value(self.OPCUA_SECURITY_POLICY)
+        mode = self._clean_security_value(self.OPCUA_SECURITY_MODE)
+        if policy:
             kwargs.update({
-                "security_policy": self.OPCUA_SECURITY_POLICY,
-                "security_mode": self.OPCUA_SECURITY_MODE
+                "security_policy": policy,
+                "security_mode": mode or "SignAndEncrypt",
             })
-            
+            if self.OPCUA_CERT_PATH:
+                kwargs["cert_path"] = self.OPCUA_CERT_PATH
+            if self.OPCUA_KEY_PATH:
+                kwargs["key_path"] = self.OPCUA_KEY_PATH
+
         return kwargs
 
 # 全局配置实例

@@ -32,10 +32,12 @@ except ImportError:
     print("❌ 缺少 openpyxl，请运行：pip install openpyxl")
     sys.exit(1)
 
+from motor_config import default_stopped_threshold, motor_nodes
+
 
 # ── 稳态数据提取 + 运行时长（与 motor_predictive_maintenance_report.py 一致）───
 
-STOP_CURRENT_A = 1.0
+STOP_CURRENT_A = default_stopped_threshold()
 START_CONSECUTIVE = 10
 SURGE_REMOVE = 50
 STOP_CONSECUTIVE = 10
@@ -137,18 +139,8 @@ DB_PATH = os.path.join(
     "..", "data", "history.db"
 )
 
-MOTOR_NODES = [
-    "ns=1;s=IIAS_05A102.PV",
-    "ns=1;s=IIAS_05A103.PV",
-    "ns=1;s=IIAS_05A104.PV",
-    "ns=1;s=IIAS_05A105.PV",
-    "ns=1;s=IIAS_05A106.PV",
-    "ns=1;s=IIAS_05A107.PV",
-    "ns=1;s=IIAS_05A108.PV",
-    "ns=1;s=IIAS_05A109.PV",
-    "ns=1;s=IIAS_05A110.PV",
-    "ns=1;s=IIAS_05A111.PV",
-]
+# 电机清单来自 config/motors.json：新增 / 删减电机不再改代码
+MOTOR_NODES = motor_nodes()
 
 
 REPORT_DIR = os.path.join(
@@ -353,7 +345,7 @@ def build_summary_sheet(wb, results, period_desc, generated_at):
     sub = ws["A2"]
     sub.value     = (
         f"生成时间：{generated_at}    数据来源：OPC UA 历史数据库    "
-        f"停机判定：固定 1.0A | 稳态提取：三阶段状态机"
+        f"停机判定：{STOP_CURRENT_A:.1f}A | 稳态提取：三阶段状态机"
     )
     sub.font      = _font(color="595959", size=9)
     sub.fill      = _fill("DDEEFF")
@@ -464,7 +456,7 @@ def build_motor_sheet(wb, r):
     # ── 标题 ──
     ws.merge_cells("A1:I1")
     t = ws["A1"]
-    t.value     = f"电机 {name} — 电流分析（稳态数据，停机判定 1.0A）"
+    t.value     = f"电机 {name} — 电流分析（稳态数据，停机判定 {STOP_CURRENT_A:.1f}A）"
     t.font      = Font(name=FONT_NAME, bold=True, size=12, color=CLR_WHITE)
     t.fill      = _fill(CLR_HEADER2)
     t.alignment = _center()

@@ -1,19 +1,19 @@
 # -*- coding: utf-8 -*-
 """
-月度报表生成器 V2（按工序分组多 sheet）
+月度报表生成器 V2（按工段分组多 sheet）
 ==================================================
 与 V1 的差异
 -----------
 V1：单 sheet（月数据），309 列全部挤在一起，31 天数据难以浏览
-V2：**每个工序分组一个 sheet**（磺化 / 酸化 / 中和碱熔），列数少、体积小、
-    结构与「位点清单.xlsx」保持一致
+V2：**每个工段分组一个 sheet**（磺化 / 酸化 / 中和碱熔），列数少、体积小、
+    结构与「点位清单.xlsx」保持一致
 
 取值口径与 V1 完全一致（整分钟分桶取桶内第一条），只是输出结构不同。
 
 分组来源
 ---------
-从 config/nodes.py 读取分组结构（由位点清单 Excel 生成），
-因此表格改位点、新增工序分组，报表 sheet 会自动跟着变。
+从 config/nodes.py 读取分组结构（由点位清单 Excel 生成），
+因此表格改位点、新增工段分组，报表 sheet 会自动跟着变。
 
 用法
 ----
@@ -123,7 +123,7 @@ def generate(month_str: str, interval: int, outdir: Path, db_path: Path,
 
     all_groups = load_groups(node_short)
 
-    # 只导出指定工序分组
+    # 只导出指定工段分组
     if only_groups:
         want = {g.strip() for g in only_groups if g.strip()}
         picked = [(g, l) for g, l in all_groups if g in want]
@@ -185,7 +185,7 @@ def generate(month_str: str, interval: int, outdir: Path, db_path: Path,
     t1 = time.time()
     outdir.mkdir(parents=True, exist_ok=True)
 
-    # 只导出一个分组时，文件名带上工序名，避免与全量报表互相覆盖
+    # 只导出一个分组时，文件名带上工段名，避免与全量报表互相覆盖
     if only_groups and len(groups) == 1 and not single_sheet:
         gtag = "_".join(groups[0][0].split())
         auto_suffix = f"{suffix}_{gtag}"
@@ -250,7 +250,7 @@ def _all_nodes():
 
 
 def main():
-    ap = argparse.ArgumentParser(description="月度报表生成器 V2（每工序分组一个 sheet）")
+    ap = argparse.ArgumentParser(description="月度报表生成器 V2（每工段分组一个 sheet）")
     ap.add_argument("--month", default=datetime.now().strftime("%Y-%m"))
     ap.add_argument("--interval", type=int, default=60)
     ap.add_argument("--outdir", default=str(HERE / "output" / "monthly"))
@@ -261,7 +261,7 @@ def main():
     ap.add_argument("--overwrite", action="store_true",
                     help="不加后缀，直接写 V1 同名文件（会覆盖，慎用）")
     ap.add_argument("--groups", default="",
-                    help="只导出指定工序分组，逗号分隔（如 酸化）；不填=全部分组")
+                    help="只导出指定工段分组，逗号分隔（如 酸化）；不填=全部分组")
     args = ap.parse_args()
 
     db_path = Path(args.db).resolve()

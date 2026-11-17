@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 r"""
-月报表工序分组清单（供 bat 显示）
+月报表工段分组清单（供 bat 显示）
 ==================================================
 用法：python scripts\list_report_groups.py <输出文件>
 
@@ -24,10 +24,10 @@ from reporter.monthly_report import short_node
 ns = {n: short_node(n) for n in _all_nodes()}
 groups = load_groups(ns)
 
-lines = ['可选工序（直接回车 = 全部工序）：']
+lines = ['可选工段（直接回车 = 全部工段）：']
 for i, (g, lst) in enumerate(groups, start=1):
     lines.append('      %d. %-10s %3d 列' % (i, g, len(lst)))
-lines.append('      A. 全部工序')
+lines.append('      A. 全部工段')
 lines.append('      0. 取消')
 
 out = sys.argv[1] if len(sys.argv) > 1 else ''

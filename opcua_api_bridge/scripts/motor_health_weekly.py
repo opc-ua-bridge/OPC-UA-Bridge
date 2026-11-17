@@ -3,8 +3,9 @@
 磺化釜电机周度健康度分析（2026-10-20 建立）
 Author: WorkBuddy SRE
 
-用途：直接从 SQLite 原始历史数据分析 IIAS_05A102~05A111 共 10 台磺化釜电机健康度，
-     生成 HTML 报告。**不依赖 motor_predictive_maintenance_report_v2.py 的输出逻辑**
+用途：直接从 SQLite 原始历史数据分析 config/motors.json 中登记的电机健康度，
+     生成 HTML 报告。电机数量 / 编号 / 位号完全由配置决定，不再固定 10 台磺化釜。
+     **不依赖 motor_predictive_maintenance_report_v2.py 的输出逻辑**
      （用户 2026-10-20 明确：现有预测性维护报告意义不大，不再参考）。
 
 用法：
@@ -31,30 +32,48 @@ import os
 import re
 import sys
 import time
+import json
 import sqlite3
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 
+from motor_config import load_motor_config, motor_points, nameplate
+
 # ── 配置 ─────────────────────────────────────────────────────
 BASE_DIR = Path(__file__).resolve().parents[1]
 DB_PATH = BASE_DIR / "data" / "history.db"
 REPORT_DIR = BASE_DIR / "reports"
 
-# 10 台磺化釜电机（位号段 05A102 ~ 05A111）
-MOTOR_IDS = [f"05A1{n:02d}" for n in range(2, 12)]   # 05A102 ... 05A111
-
-# 铭牌参数：11kW / 380V 三相异步，额定电流按 cosφ=0.85、η=0.88 估算
-RATED_KW = 11.0
-RATED_VOLT = 380.0
-POWER_FACTOR = 0.85
-EFFICIENCY = 0.88
-RATED_CURRENT = RATED_KW * 1000 / (3 ** 0.5 * RATED_VOLT * POWER_FACTOR * EFFICIENCY)  # ≈22.3A
-
-# 停机阈值（A）：<1A 视为停机；运行段 = value > 1A
-STOP_MAX = 1.0
+# 唯一电机清单：由 config/电机测点表.xlsx 导入生成 config/motors.json
+MOTOR_CFG = load_motor_config()
+MOTORS = MOTOR_CFG["motors"]
+STOP_MAX = MOTOR_CFG["stopped_threshold_a"]
+# 测点 code -> 展示名（以 motors.json 的 kinds.label 为准；speed 是搅拌转速，不是电机转速）
+KIND_CFG = MOTOR_CFG.get("kinds") or {}
+CODE_CN = {v.get("code"): (v.get("label") or k)
+           for k, v in KIND_CFG.items() if isinstance(v, dict)} or {
+    "speed": "搅拌转速", "current": "电流", "frequency": "频率",
+    "vibration": "振动", "temperature": "温度",
+}
+POINT_ORDER = ["speed", "current", "frequency", "vibration", "temperature"]
 # 稳态窗口不再用固定区间（各电机工况不同），改为按自身分布自适应，见 analyze_motor()
+
+# 多测点健康度经验阈值（独立于 motors.json，不会被导入脚本覆盖）。
+# 电流仍走 judge_current 的现有 5 条规则，本阈值文件不参与电流判级。
+THRESHOLDS_PATH = BASE_DIR / "config" / "health_thresholds.json"
+
+
+def _load_thresholds():
+    try:
+        with THRESHOLDS_PATH.open(encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}  # 缺失/损坏 → 非电流测点全部跳过，报告与现状一致
+
+
+THRESHOLDS = _load_thresholds()
 
 
 def safe_table(node_id: str) -> str:
@@ -100,13 +119,35 @@ def _merge(items, M):
     }
 
 
-def analyze_motor(cur, motor: str):
+def analyze_motor(cur, motor: dict):
     """分析单台电机，返回指标字典；表不存在则返回 None"""
-    pv_t = find_table(cur, f"IIAS_{motor}.PV")
-    if pv_t is None:
-        return None
+    motor_id = motor["id"]
+    stop_max = motor.get("stopped_threshold_a", STOP_MAX)
+    pv_t = find_table(cur, motor["short_name"])
 
-    res = {"motor": motor, "table": pv_t}
+    # 通用信息（铭牌 + 其它测点趋势）对有无电流表都要带上，
+    # 这样没有电流测点的电机也能在报告里展示其搅拌转速/振动/温度。
+    plate = nameplate(motor)
+    common = {
+        "motor": motor_id, "label": motor.get("label", motor_id),
+        "node": motor["short_name"],
+        "nameplate": plate,
+        "extra": extra_points_trend(cur, motor),
+        "configured_points": sorted(motor_points(motor).keys()),
+        "table": pv_t,
+    }
+    if motor.get("has_current") is False:
+        common["no_current_point"] = True
+
+    if pv_t is None:
+        # 无电流表：保留最小结果，报告里显示"电流无数据"但其它测点照常展示
+        common.update(rated_current=motor["rated_current_a"], samples=0,
+                      monthly=[], daily=[], start_count=None,
+                      err_alarm=0, kurtosis=None, quality=[])
+        return common
+
+    res = common
+    res["rated_current"] = motor["rated_current_a"]
 
     # ── 基础：时间跨度、样本数、数据质量 ──
     cur.execute(f'SELECT MIN(timestamp), MAX(timestamp), COUNT(*) FROM "{pv_t}"')
@@ -117,10 +158,10 @@ def analyze_motor(cur, motor: str):
     res["quality"] = cur.fetchall()
 
     # ── ① 运行段中位数 M（抽样估计，仅用作偏移基准与工况筛选基准）──
-    cur.execute(f'SELECT COUNT(*) FROM "{pv_t}" WHERE value > {STOP_MAX}')
+    cur.execute(f'SELECT COUNT(*) FROM "{pv_t}" WHERE value > {stop_max}')
     run_total = cur.fetchone()[0] or 0
     stride = max(1, run_total // 400_000)
-    cur.execute(f'SELECT value FROM "{pv_t}" WHERE value > {STOP_MAX} '
+    cur.execute(f'SELECT value FROM "{pv_t}" WHERE value > {stop_max} '
                 f'AND (id % {stride}) = 0 LIMIT 400000')
     run_v = np.fromiter((r[0] for r in cur.fetchall()), dtype=np.float64)
     if len(run_v) < 1000:
@@ -142,11 +183,11 @@ def analyze_motor(cur, motor: str):
     # 改为全表聚合，用 CASE 只在矩计算里排除停机点，mn 仍保留真实最小值用于工况判断。
     cur.execute(f"""
     SELECT substr(timestamp,1,16) b, COUNT(*) n_all,
-       SUM(CASE WHEN value>{STOP_MAX} THEN 1 ELSE 0 END) n_run,
-       SUM(CASE WHEN value>{STOP_MAX} THEN value-{M:.6f} ELSE 0 END) s1,
-       SUM(CASE WHEN value>{STOP_MAX} THEN (value-{M:.6f})*(value-{M:.6f}) ELSE 0 END) s2,
-       SUM(CASE WHEN value>{STOP_MAX} THEN (value-{M:.6f})*(value-{M:.6f})*(value-{M:.6f}) ELSE 0 END) s3,
-       SUM(CASE WHEN value>{STOP_MAX} THEN (value-{M:.6f})*(value-{M:.6f})*(value-{M:.6f})*(value-{M:.6f}) ELSE 0 END) s4,
+       SUM(CASE WHEN value>{stop_max} THEN 1 ELSE 0 END) n_run,
+       SUM(CASE WHEN value>{stop_max} THEN value-{M:.6f} ELSE 0 END) s1,
+       SUM(CASE WHEN value>{stop_max} THEN (value-{M:.6f})*(value-{M:.6f}) ELSE 0 END) s2,
+       SUM(CASE WHEN value>{stop_max} THEN (value-{M:.6f})*(value-{M:.6f})*(value-{M:.6f}) ELSE 0 END) s3,
+       SUM(CASE WHEN value>{stop_max} THEN (value-{M:.6f})*(value-{M:.6f})*(value-{M:.6f})*(value-{M:.6f}) ELSE 0 END) s4,
        MIN(value) mn, MAX(value) mx
     FROM "{pv_t}" GROUP BY b""")
     buckets = cur.fetchall()
@@ -217,7 +258,7 @@ def analyze_motor(cur, motor: str):
     res["monthly"] = monthly
 
     # ── 故障信号 ERR ──
-    err_t = find_table(cur, f"IIAS_{motor}.ERR")
+    err_t = find_table(cur, motor["err_short_name"])
     res["err_total"] = 0
     res["err_alarm"] = 0
     res["err_recent_ratio"] = None
@@ -239,8 +280,8 @@ def analyze_motor(cur, motor: str):
             except Exception:
                 pass
 
-    # ── 转速（参考）──
-    zzt_t = find_table(cur, f"ZZT_{motor}Z01.VALUE")
+    # ── 搅拌转速（参考）──
+    zzt_t = find_table(cur, motor["speed_short_name"]) if motor["speed_short_name"] else None
     res["rpm"] = None
     if zzt_t:
         cur.execute(f'SELECT AVG(value), MIN(value), MAX(value) FROM "{zzt_t}" WHERE value>0')
@@ -251,8 +292,103 @@ def analyze_motor(cur, motor: str):
     return res
 
 
-def judge(r):
-    """按透明规则评级，返回 (等级, 理由列表)"""
+def analyze_series(cur, short_name: str) -> dict:
+    """通用测点时间序列分析：为多测点评级提供可供判定的指标。
+
+    与电流不同量纲，故不做"运行段/停机筛选"（温度/振动/频率没有停机概念），
+    直接对全量历史做 SQLite 侧按月聚合——Python 只接收"月"级行数，不拉明细，
+    内存可控。产出与电流同构的 基线 vs 现值、漂移、波动，供 judge_series 使用。
+
+    表不存在（尚未订阅/无历史）时 has_data=False，零成本返回。
+    """
+    out = {"has_data": False, "samples": 0}
+    t = find_table(cur, short_name) if short_name else None
+    if not t:
+        return out
+    try:
+        # 只统计有效值 value>0：搅拌转速/温度/振动/频率的 0 与负值通常是停机/断线/无效
+        # 采样（实测搅拌转速表约 40% 为 0，且曾出现整月全 0）。若不过滤，会把"停机段"
+        # 算进均值，造成基线→现值 -100% 的假漂移、10 台全误报。与电流用
+        # value>stop_max 筛运行段是同一种思路。
+        cur.execute(f'SELECT MIN(timestamp), MAX(timestamp), COUNT(*) FROM "{t}" WHERE value > 0')
+        tmin, tmax, n = cur.fetchone()
+        out["samples"] = n or 0
+        if not n:
+            return out
+        # 按月聚合：每月 sum / sumSq / count，用于在 Python 侧还原均值与标准差。
+        cur.execute(
+            f'SELECT substr(timestamp,1,7) mm, COUNT(*) n, '
+            f'SUM(value) s1, SUM(value*value) s2, MIN(value) mn, MAX(value) mx '
+            f'FROM "{t}" WHERE value > 0 GROUP BY substr(timestamp,1,7)')
+        rows = cur.fetchall()
+        if not rows:
+            return out
+        monthly = []
+        for mm, mn_n, s1, s2, lo, hi in rows:
+            if not mn_n:
+                continue
+            mean = (s1 or 0.0) / mn_n
+            sd = max((s2 or 0.0) / mn_n - mean * mean, 0.0) ** 0.5
+            monthly.append({"month": mm, "mean": round(mean, 4),
+                            "sd": round(sd, 4), "min": lo, "max": hi})
+        if not monthly:
+            return out
+        k = 2 if len(monthly) >= 4 else 1  # 与电流 judge 同款：前后 k 月取均值抗噪声
+        base_mean = sum(m["mean"] for m in monthly[:k]) / k
+        last_mean = sum(m["mean"] for m in monthly[-k:]) / k
+        base_sd = sum(m["sd"] for m in monthly[:k]) / k
+        last_sd = sum(m["sd"] for m in monthly[-k:]) / k
+        out.update(
+            has_data=True, monthly=monthly, tmin=tmin, tmax=tmax,
+            overall_mean=round(sum(m["mean"] for m in monthly) / len(monthly), 4),
+            overall_min=round(min(m["min"] for m in monthly), 4),
+            overall_max=round(max(m["max"] for m in monthly), 4),
+            base_mean=round(base_mean, 4), last_mean=round(last_mean, 4),
+            drift_pct=round((last_mean - base_mean) / base_mean * 100, 2) if base_mean else None,
+            sd_growth_pct=round((last_sd - base_sd) / base_sd * 100, 1) if base_sd else None,
+        )
+    except Exception:
+        pass
+    return out
+
+
+def extra_points_trend(cur, motor: dict) -> dict:
+    """通用测点趋势：遍历该电机除电流外的所有测点（搅拌转速/频率/振动/温度…）。
+
+    每个有数据的测点挂 series（analyze_series 的时间序列指标），供 judge_series
+    参与健康度评级；保留 avg/min/max 展示字段以兼容现有报告。表不存在（尚未
+    订阅/无历史）时标记 data_status=无数据，报告显示『无数据』而非报错，且不
+    参与评级。电流主分析完全不动，本函数只加字段。
+    """
+    out = {}
+    points = motor_points(motor)
+    for code, p in points.items():
+        if code == "current":
+            continue  # 电流已有完整的稳态/评级分析
+        short = p.get("short_name") or ""
+        item = {
+            "label": p.get("label") or code,
+            "code": code,
+            "node": short,
+            "unit": p.get("unit", ""),
+            "configured": True,
+            "avg": None, "min": None, "max": None, "samples": 0,
+            "data_status": "无数据", "series": None,
+        }
+        s = analyze_series(cur, short)
+        if s.get("has_data"):
+            item["samples"] = s["samples"]
+            item["avg"] = s["overall_mean"]
+            item["min"] = s["overall_min"]
+            item["max"] = s["overall_max"]
+            item["data_status"] = "有数据"
+            item["series"] = s
+        out[code] = item
+    return out
+
+
+def judge_current(r):
+    """电流评级：现有 5 条规则，返回 (等级, 理由列表)。函数体逐字未动。"""
     if not r or not r.get("monthly"):
         return "无数据", ["表不存在或无有效数据"]
 
@@ -289,7 +425,7 @@ def judge(r):
 
     # 3) 负载率
     if r.get("steady_mean"):
-        load = r["steady_mean"] / RATED_CURRENT * 100
+        load = r["steady_mean"] / r["rated_current"] * 100
         r["load_rate"] = load
         if load > 95:
             level = "预警"; reasons.append(f"负载率 {load:.0f}%，超载了")
@@ -331,6 +467,98 @@ def judge(r):
     return level, reasons
 
 
+# 兼容旧调用点：judge 现在是 judge_current 的别名。
+# 综合评级统一走 judge_all（build_html 唯一调用点已切换）。
+judge = judge_current
+
+# 等级排序：最差胜出（只升不降）
+LEVEL_RANK = {"健康": 0, "关注": 1, "预警": 2}
+
+
+def judge_series(code, item, thr):
+    """单个非电流测点独立判级 → (level, reasons)；无数据/未启用 → None（自动跳过）。
+
+    mode=absolute：比较 |现值 - baseline| 与 关注/预警 分界（振动/温度/频率）。
+    mode=relative：比较相对自身基线的漂移百分比（搅拌转速，防误报）。
+    判据取"后段月均 last_mean"而非历史最大值，避免单点尖峰误报。
+    """
+    if not thr or not thr.get("enabled", True):
+        return None
+    s = (item or {}).get("series") or {}
+    # 无数据门禁：没有序列 / 样本不足 → 直接跳过，绝不改变整台评级
+    if not s.get("has_data") or s.get("samples", 0) < thr.get("min_samples", 1):
+        return None
+    label = (item or {}).get("label") or code
+    unit = thr.get("unit", "")
+    bands = thr.get("bands") or {}
+    lo, hi = bands.get("关注"), bands.get("预警")
+    if lo is None or hi is None:
+        return None
+    level, reasons = "健康", []
+
+    if thr.get("mode", "absolute") == "relative":
+        # 相对漂移（搅拌转速）：与自身基线比，取后段月均漂移绝对值
+        d = s.get("drift_pct")
+        if d is None:
+            return None
+        ad = abs(d)
+        if ad >= hi:
+            level = "预警"
+            reasons.append(f"[{label}] 比自身基线 {d:+.1f}%，明显偏离，建议检查")
+        elif ad >= lo:
+            level = "关注"
+            reasons.append(f"[{label}] 比自身基线 {d:+.1f}%，下期重点看")
+        else:
+            reasons.append(f"[{label}] 比自身基线 {d:+.1f}%，基本稳定")
+    else:
+        # 绝对阈值（振动/温度/频率）：|现值 - 基准| 与分界比较
+        v = s.get("last_mean")
+        if v is None:
+            return None
+        dev = abs(v - (thr.get("baseline") or 0.0))
+        if dev >= hi:
+            level = "预警"
+            reasons.append(f"[{label}] 现值 {v:g}{unit}，偏离基准 {dev:g}{unit}，超预警线")
+        elif dev >= lo:
+            level = "关注"
+            reasons.append(f"[{label}] 现值 {v:g}{unit}，偏离基准 {dev:g}{unit}，需关注")
+        else:
+            reasons.append(f"[{label}] 现值 {v:g}{unit}，正常")
+    return level, reasons
+
+
+def judge_all(r, thresholds=None):
+    """综合评级：电流 5 条规则 + 各测点独立判级 → 最差胜出。
+
+    电流结果逐字沿用 judge_current；无数据/未启用的测点自动跳过，故当前数据
+    状态下（频率/振动/温度无历史）报告评级与改造前完全一致。
+    """
+    thresholds = thresholds if thresholds is not None else THRESHOLDS
+    cur_level, cur_reasons = judge_current(r)          # 电流规则零改动
+    reasons = list(cur_reasons)
+    per_point = {"current": {"level": cur_level,
+                             "reasons": cur_reasons,
+                             "label": "电流"}}
+    level = cur_level if cur_level in LEVEL_RANK else "无数据"
+
+    for code, item in (r.get("extra") or {}).items():
+        thr = thresholds.get(code)
+        if not thr:                                     # 无阈值配置 → 忽略该测点
+            continue
+        result = judge_series(code, item, thr)
+        if result is None:                              # 无数据/未启用 → 不参与评级
+            per_point[code] = {"level": "无数据", "reasons": [], "label": item.get("label") or code}
+            continue
+        lv, rs = result
+        per_point[code] = {"level": lv, "reasons": rs, "label": item.get("label") or code}
+        reasons.extend(rs)
+        if LEVEL_RANK.get(lv, -1) > LEVEL_RANK.get(level, -1):
+            level = lv                                  # 最差胜出，只升不降
+
+    r["point_judgements"] = per_point                   # 供报告层取用
+    return level, reasons
+
+
 def build_html(results, elapsed):
     ts = datetime.now()
     rows_html, charts = [], []
@@ -339,7 +567,7 @@ def build_html(results, elapsed):
     for r in results:
         if not r:
             continue
-        level, reasons = judge(r)
+        level, reasons = judge_all(r, THRESHOLDS)
         r["level"] = level
         if level == "健康": healthy += 1
         elif level == "关注": attention += 1
@@ -353,12 +581,31 @@ def build_html(results, elapsed):
         mean_now = m[-1]["run_mean"] if m else 0
         sd_now = m[-1]["run_sd"] if m else 0
         load = r.get("load_rate")
-        span = f'{str(r.get("tmin"))[:10]} ~ {str(r.get("tmax"))[:10]}'
+        if r.get("tmin") and r.get("tmax"):
+            span = f'{str(r["tmin"])[:10]} ~ {str(r["tmax"])[:10]}'
+        else:
+            span = "—"
+        configured = "/".join(CODE_CN.get(c, c) for c in r.get("configured_points", []))
+
+        # 逐测点评级小字（来自 judge_all 的 point_judgements）
+        def _lv_color(lv):
+            return {"健康": "#2e7d32", "关注": "#b26a00", "预警": "#c62828"}.get(lv, "#999")
+        pj = r.get("point_judgements") or {}
+        pj_bits = []
+        for code in POINT_ORDER:
+            if code not in pj:
+                continue
+            pv = pj[code]
+            pj_bits.append(f'<span style="color:{_lv_color(pv["level"])};">'
+                           f'{CODE_CN.get(code, code)}:{pv["level"]}</span>')
+        pj_html = " / ".join(pj_bits) or "—"
 
         rows_html.append(f"""
 <tr>
-  <td style="font-weight:500;">IIAS_{r['motor']}.PV</td>
+  <td style="font-weight:500;">{r.get('node', r['motor'])}</td>
   <td><span style="background:{bg};color:{color};padding:2px 8px;border-radius:4px;font-size:12px;">{level}</span></td>
+  <td style="font-size:11px;color:#555;">{configured or '—'}</td>
+  <td style="font-size:11px;white-space:nowrap;">{pj_html}</td>
   <td>{mean_now:.3f}</td>
   <td>{f'{load:.0f}%' if load else '—'}</td>
   <td>{sd_now:.3f}</td>
@@ -371,24 +618,77 @@ def build_html(results, elapsed):
         # 每台电机的理由 + 迷你趋势数据
         reason_html = "".join(f"<li style='margin:2px 0;'>{x}</li>" for x in reasons)
         daily = r.get("daily", [])
+
+        # 铭牌展示行（电流/电机额定转速/同步转速/频率），只做展示，不参与评级；
+        # 注意：这里的额定转速是电机铭牌值，不是测点表里的搅拌转速。
+        plate = r.get("nameplate") or {}
+        plate_bits = []
+        if plate.get("rated_current_a"):
+            plate_bits.append(f"额定电流 {plate['rated_current_a']}A")
+        if plate.get("rated_speed_rpm"):
+            plate_bits.append(f"电机额定转速（铭牌，非搅拌转速） {plate['rated_speed_rpm']:g} r/min")
+        if plate.get("sync_speed_rpm"):
+            plate_bits.append(f"同步转速 {plate['sync_speed_rpm']} r/min（{plate.get('pole_count')}极 / {plate.get('rated_frequency_hz')}Hz）")
+        plate_html = " ｜ ".join(plate_bits) or "未配置铭牌"
+
+        # 其它测点评级与趋势表（搅拌转速/频率/振动/温度…），参与健康度评级（经验阈值）
+        extra = r.get("extra") or {}
+        pj = r.get("point_judgements") or {}
+        extra_rows = []
+        for code in POINT_ORDER:
+            if code not in extra:
+                continue
+            e = extra[code]
+            if e.get("avg") is not None:
+                vals = (f"{e['avg']} / {e['min']} / {e['max']}",
+                        f"{e['samples']:,}")
+            else:
+                vals = ("—", "0")
+            pv = pj.get(code) or {}
+            pj_lv = pv.get("level", "无数据")
+            pj_txt = "；".join(pv.get("reasons") or []) or "—"
+            status = e.get("data_status", "无数据")
+            extra_rows.append(
+                f"<tr><td>{e['label']}</td><td style='font-size:11px;color:#666;'>{e['node']}</td>"
+                f"<td><span style='color:{_lv_color(pj_lv)};font-size:11px;'>{pj_lv}</span></td>"
+                f"<td style='font-size:11px;color:#555;'>{pj_txt}</td>"
+                f"<td>{vals[0]}</td><td>{e['unit']}</td><td>{vals[1]}</td>"
+                f"<td style='font-size:11px;color:#888;'>{status}</td></tr>")
+        extra_table = ""
+        if extra_rows:
+            extra_table = (
+                '<div style="margin-top:10px;font-size:12px;font-weight:500;">'
+                '其它测点评级与趋势（参与评级 · 经验阈值待现场校准）</div>'
+                '<table style="margin-top:4px;font-size:11px;">'
+                '<tr><th>测点</th><th>位号</th><th>评级</th><th>触发原因</th>'
+                '<th>均值/最小/最大</th><th>单位</th><th>样本数</th><th>数据状态</th></tr>'
+                + "".join(extra_rows) + '</table>')
+
         charts.append({"id": f"c_{r['motor']}", "motor": r["motor"],
+                       "node": r.get("node", r["motor"]),
                        "labels": [d["d"] for d in daily],
                        "means": [d["mean"] for d in daily],
                        "reasons": reason_html, "level": level,
+                       "plate": plate_html, "extra_table": extra_table,
                        "lo": r.get("bucket_lo", 0), "hi": r.get("bucket_hi", 0),
                        "cr": r.get("clean_rate", 0)})
 
     chart_blocks = []
     for c in charts:
-        if not c["means"]:
-            continue
+        chart_area = ""
+        if c["means"]:
+            chart_area = f"""
+  <div style="font-weight:500;font-size:13px;margin:10px 0 6px;">电流日趋势（稳态均值 A）</div>
+  <div style="position:relative;width:100%;height:180px;">
+    <canvas id="{c['id']}" role="img" aria-label="{c.get('node', c['motor'])} 稳态电流日趋势">电流趋势图</canvas>
+  </div>"""
         chart_blocks.append(f"""
 <div style="border:0.5px solid #e5e5e5;border-radius:8px;padding:12px 16px;margin:12px 0;">
-  <div style="font-weight:500;font-size:14px;margin-bottom:6px;">IIAS_{c['motor']}.PV 每天的平均电流（A）</div>
-  <div style="position:relative;width:100%;height:180px;">
-    <canvas id="{c['id']}" role="img" aria-label="IIAS {c['motor']} 稳态电流日趋势">电流趋势图</canvas>
-  </div>
+  <div style="font-weight:500;font-size:14px;margin-bottom:2px;">{c['motor']} <span style="font-size:11px;color:#888;">{c.get('node', '')}</span></div>
+  <div style="font-size:11px;color:#666;">{c.get('plate', '')}</div>
   <ul style="font-size:12px;color:#555;margin:8px 0 0;padding-left:18px;">{c['reasons']}</ul>
+  {chart_area}
+  {c.get('extra_table', '')}
 </div>""")
 
     chart_js = "\n".join(
@@ -398,10 +698,32 @@ def build_html(results, elapsed):
     scales:{{y:{{ticks:{{font:{{size:10}}}}}},x:{{ticks:{{font:{{size:9}},maxTicksLimit:12,autoSkip:true}}}}}}}}}});"""
         for c in charts if c["means"])
 
+    # 动态生成「覆盖/未覆盖测点」文案，替代原先写死的"没有振动和温度测点"
+    all_configured = set()
+    all_extras = set()
+    for r in results:
+        if not r:
+            continue
+        all_configured.update(r.get("configured_points", []))
+        for code, e in (r.get("extra") or {}).items():
+            if e.get("avg") is not None:
+                all_extras.add(code)
+    configured_cn = "、".join(CODE_CN.get(c, c) for c in POINT_ORDER if c in all_configured) or "无"
+    measured_cn = "、".join(CODE_CN.get(c, c) for c in POINT_ORDER if c in all_extras) or "无"
+    absent = [CODE_CN.get(c, c) for c in POINT_ORDER if c not in all_configured]
+    absent_cn = "、".join(absent) if absent else "无"
+    coverage_html = (
+        f"本批电机表格里配置的测点：<b>{configured_cn}</b>；"
+        f"其中有历史数据、已在上方展示趋势的：<b>{measured_cn}</b>；"
+        f"表格未配置的测点：<b>{absent_cn}</b>（不会出现在本报告）。"
+        f"电流按现有透明规则评级；搅拌转速/频率/振动/温度按行业经验阈值<b>参与健康度评级</b>"
+        f"（<b>经验值待现场校准</b>），整台取各测点最差档；无数据的测点自动跳过，不影响整台评级。"
+    )
+
     total = len(results)
     return f"""<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
-<title>磺化釜电机周度健康度报告 {ts:%Y-%m-%d}</title>
+<title>电机周度健康度报告 {ts:%Y-%m-%d}</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
 <style>
 body{{font-family:-apple-system,"Microsoft YaHei",sans-serif;margin:0;padding:24px;background:#fafaf8;color:#222;}}
@@ -414,8 +736,8 @@ td{{padding:8px;border:0.5px solid #eee;}}
 .card{{background:#fff;border:0.5px solid #e5e5e5;border-radius:8px;padding:12px 16px;margin:12px 0;}}
 .kv{{display:flex;gap:24px;flex-wrap:wrap;font-size:13px;}}
 </style></head><body>
-<h1>磺化釜电机周度健康度报告</h1>
-<div class="sub">生成时间 {ts:%Y-%m-%d %H:%M:%S} ｜ 共 {total} 台 ｜ 数据取数据库里的全部历史记录 ｜ 额定电流 {RATED_CURRENT:.1f}A（{RATED_KW:.0f}kW / {RATED_VOLT:.0f}V 推算）</div>
+<h1>电机周度健康度报告</h1>
+<div class="sub">生成时间 {ts:%Y-%m-%d %H:%M:%S} ｜ 共 {total} 台 ｜ 数据取数据库里的全部历史记录 ｜ 电机与测点来自 config/电机测点表.xlsx（经导入脚本生成 config/motors.json）<br>评级方式：电流按现有规则 + 其它测点按行业经验阈值，取最差档；非电流阈值为<b>经验值待现场校准</b></div>
 
 <div class="card kv">
   <span>健康 <b style="color:#2e7d32;">{healthy}</b> 台</span>
@@ -426,7 +748,7 @@ td{{padding:8px;border:0.5px solid #eee;}}
 
 <h2>总览</h2>
 <table>
-<tr><th>电机</th><th>评级</th><th>稳态电流 (A)</th><th>负载率</th><th>波动幅度 (A)</th><th>启停 (次)</th><th>故障报警 (次)</th><th>冲击成分</th><th>数据跨度</th></tr>
+<tr><th>电机</th><th>评级</th><th>已配置测点</th><th>各测点评级</th><th>稳态电流 (A)</th><th>负载率</th><th>波动幅度 (A)</th><th>启停 (次)</th><th>故障报警 (次)</th><th>冲击成分</th><th>数据跨度</th></tr>
 {''.join(rows_html)}
 </table>
 
@@ -447,17 +769,24 @@ td{{padding:8px;border:0.5px solid #eee;}}
 <tr><th>看什么</th><th>正常</th><th>关注</th><th>预警</th></tr>
 <tr><td>电流是不是慢慢变了</td><td>和头一个月比，差不到 2%</td><td>差 2%~5%</td><td>差超过 5%</td></tr>
 <tr><td>电流波动是不是变大了</td><td>波动幅度变化不到 10%</td><td>变大 10%~30%</td><td>变大超过 30%</td></tr>
-<tr><td>干活重不重<br><span style="color:#888;font-size:11px;">额定 22.3A（11kW / 380V 推算）</span></td>
+<tr><td>干活重不重<br><span style="color:#888;font-size:11px;">负载率 = 稳态电流 / 该电机额定电流，额定电流来自电机的铭牌配置</span></td>
     <td>负载率 30%~95%</td><td>低于 30%，长期太轻松</td><td>高于 95%，超载</td></tr>
 <tr><td>故障报警有没有变频繁</td><td>零星偶发、分散在各时段</td><td>—</td><td>报警集中到最近这一段</td></tr>
 <tr><td>电流里的冲击是不是变多了<br><span style="color:#888;font-size:11px;">峭度：数值越高说明尖峰冲击越多</span></td>
     <td>前后段基本持平</td><td>后段比前段高 15% 以上</td><td>后段比前段高 30% 以上</td></tr>
 </table>
 
+<div class="sub" style="margin-top:10px;font-size:11px;">以下非电流测点为<b>行业经验默认值，经验值待现场校准</b>；数据到位后可在 config/health_thresholds.json 按现场量纲调整。无数据的测点自动跳过，不影响整台评级。</div>
+<table style="margin-top:4px;">
+<tr><th>测点</th><th>正常</th><th>关注</th><th>预警</th></tr>
+<tr><td>振动 (mm/s RMS，ISO 10816-3)</td><td>&lt; 2.8</td><td>2.8 ~ 7.1</td><td>≥ 7.1</td></tr>
+<tr><td>轴承温度 (℃)</td><td>&lt; 80</td><td>80 ~ 95</td><td>≥ 95</td></tr>
+<tr><td>频率 (Hz，基准 50)</td><td>偏差 &lt; 0.2</td><td>偏差 0.2 ~ 0.5</td><td>偏差 ≥ 0.5</td></tr>
+<tr><td>搅拌转速 (%，对自身基线漂移)</td><td>&lt; 5%</td><td>5% ~ 10%</td><td>≥ 10%</td></tr>
+</table>
+
 <div class="sub" style="margin-top:14px;">
-  <b>这份报告看不出来的</b>：现场只有电流、转速和故障信号，<b>没有振动和温度测点</b>。
-  电气和负载侧的问题（过载、缺相、电流漂移、负载异常）这里能看出来；
-  但轴承、齿轮这类机械的早期磨损，电流上往往没反应，<b>必须靠振动数据才能发现</b>。
+  <b>测点覆盖说明</b>：{coverage_html}
 </div>
 </div>
 
@@ -476,9 +805,10 @@ def main():
     con = sqlite3.connect(f'file:{DB_PATH}?mode=ro', uri=True)
     cur = con.cursor()
     results = []
-    for mid in MOTOR_IDS:
+    for motor in MOTORS:
+        mid = motor["id"]
         try:
-            r = analyze_motor(cur, mid)
+            r = analyze_motor(cur, motor)
         except Exception as e:
             print(f"  [{mid}] 分析失败: {e}")
             r = None

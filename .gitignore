@@ -70,3 +70,15 @@ opcua_api_bridge/data/users.db-shm
 
 # ===== 历史备份 bundle（125MB，只存本地，禁止进 Git）=====
 *.bundle
+
+# ===== V1.7 开工前的冻结版本物理备份（含 xlsx 副本，只存本地）=====
+opcua_api_bridge/config/history/frozen_*/
+
+# ===== 点位同步的临时上传与运行期产物（不推送 Git）=====
+opcua_api_bridge/config/history/sync_*/
+opcua_api_bridge/config/history/位点清单.*.xlsx
+opcua_api_bridge/config/history/点位清单.*.xlsx
+opcua_api_bridge/config/history/*.html
+opcua_api_bridge/config/history/*.bat
+opcua_api_bridge/config/tmp_uploads/
+opcua_api_bridge/config/sync_audit.log

@@ -1,59 +1,45 @@
-# ─── 构建阶段 ──────────────────────────────────────────────
-FROM python:3.11-slim AS builder
+# 实验性容器路线：仅用于容器化验证，不代表 Windows NSSM 生产部署。
+# 生产换厂仍以 install_service.ps1 + NSSM 为准。
 
-WORKDIR /build
+FROM python:3.13-slim
 
-# 系统依赖（opcua 需要 libxml2）
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc \
-    libxml2-dev \
-    libxslt-dev \
-    && rm -rf /var/lib/apt/lists/*
+LABEL maintainer="WorkBuddy SRE"
+LABEL description="OPC UA REST API Bridge (V1.7 / V4 dashboard)"
 
-# 安装 Python 依赖到独立目录，方便复制
-COPY requirements.txt .
-RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
-
-# ─── 运行阶段 ──────────────────────────────────────────────
-FROM python:3.11-slim AS runtime
-
-LABEL maintainer="WorkBuddy SRE <sre@example.com>"
-LABEL version="1.0.0"
-LABEL description="OPC UA REST API Bridge"
-
-# 运行时系统依赖
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libxml2 \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
-
-# 非 root 用户
-RUN groupadd -r opcua && useradd -r -g opcua opcua
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
 
 WORKDIR /app
 
-# 从构建阶段复制已安装的包
-COPY --from=builder /install /usr/local
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        curl \
+        libxml2 \
+    && rm -rf /var/lib/apt/lists/*
 
-# 复制项目代码
+RUN groupadd -r opcua && useradd -r -g opcua opcua
+
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+
+# 必须复制 config / reporter / static / 看板，否则节点清单、报表和页面都会缺失
 COPY --chown=opcua:opcua src/ ./src/
+COPY --chown=opcua:opcua config/ ./config/
+COPY --chown=opcua:opcua reporter/ ./reporter/
+COPY --chown=opcua:opcua scripts/ ./scripts/
+COPY --chown=opcua:opcua static/ ./static/
+COPY --chown=opcua:opcua dashboard*.html ./
+COPY --chown=opcua:opcua .env.example ./
 
-# 暴露端口
-EXPOSE 8000
+RUN mkdir -p /app/data /app/logs /app/reports \
+    && chown -R opcua:opcua /app
 
-# 健康检查
-HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
-    CMD curl -f http://localhost:8000/health || exit 1
-
-# 切换到非 root 用户
 USER opcua
 
-# 启动命令（生产模式用 gunicorn，4 个 worker）
-CMD ["gunicorn", "src.api.main:app", \
-     "--worker-class", "uvicorn.workers.UvicornWorker", \
-     "--workers", "4", \
-     "--bind", "0.0.0.0:8000", \
-     "--timeout", "60", \
-     "--graceful-timeout", "30", \
-     "--access-logfile", "-", \
-     "--error-logfile", "-"]
+EXPOSE 8000
+
+# /health 在 OPC 断链时会返回 503，容器健康检查改用 /metrics，避免把正常等待链路恢复的容器判死
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+    CMD curl -f http://localhost:8000/metrics || exit 1
+
+CMD ["python", "-m", "uvicorn", "src.api.main_v1_7:app", \
+     "--host", "0.0.0.0", "--port", "8000"]

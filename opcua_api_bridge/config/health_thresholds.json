@@ -1,0 +1,71 @@
+{
+  "_readme": "电机多测点健康度经验阈值。电流类评级沿用 motor_health_weekly.py 现有5条规则，本文件不参与电流判级，current 段仅作说明。非电流测点为行业经验默认值，标注【经验值待现场校准】，数据到位后按现场量纲校准。本轮评级=最差胜出（每个有数据的测点独立判级，整台取最差），无数据/未启用测点自动跳过；weight 字段预留给未来加权评分，当前不消费。本文件独立于 motors.json，不会被 import_motor_table.py 重跑覆盖。",
+  "_cautious_note": "保守原则：优先避免误报。绝对类取后段月均 last_mean 而非历史最大值；相对类取前后段月均漂移而非单日尖峰；所有测点设 min_samples 门槛；无数据一律跳过，不影响整台评级。",
+  "version": 1,
+
+  "current": {
+    "label": "电流",
+    "unit": "A",
+    "enabled": true,
+    "mode": "existing_rules",
+    "source": "沿用现有5条规则（电流漂移/波动增长/负载率/报警趋势/冲击特征），本文件不参与电流判级；本段仅作说明与展示",
+    "weight": 1.0,
+    "rules_ref": "motor_health_weekly.py::judge_current"
+  },
+
+  "speed": {
+    "label": "搅拌转速",
+    "unit": "r/min",
+    "enabled": true,
+    "mode": "relative",
+    "baseline": null,
+    "bands": { "关注": 5.0, "预警": 10.0 },
+    "band_unit": "% 相对自身基线漂移（取前后段月均，抗单点尖峰）",
+    "min_samples": 5000,
+    "weight": 0.7,
+    "rationale": "此处转速为搅拌转速（ZZT_*），不是电机轴转速，不与铭牌额定转速（如 1480 r/min）比较。搅拌转速与工况强相关，不能对额定值硬阈值；以自身前段基线为基准，后段月均漂移 ±5% 关注 / ±10% 预警，取整段均值抗单点尖峰，防误报。",
+    "calibration": "经验值待现场校准"
+  },
+
+  "frequency": {
+    "label": "频率",
+    "unit": "Hz",
+    "enabled": true,
+    "mode": "absolute",
+    "baseline": 50.0,
+    "bands": { "关注": 0.2, "预警": 0.5 },
+    "band_unit": "Hz 对基准 50Hz 的偏差",
+    "min_samples": 5000,
+    "weight": 0.5,
+    "rationale": "电网/变频基准 50Hz，正常偏差 ±0.2Hz，超 ±0.5Hz 视为异常。",
+    "calibration": "经验值待现场校准"
+  },
+
+  "vibration": {
+    "label": "振动",
+    "unit": "mm/s RMS",
+    "enabled": true,
+    "mode": "absolute",
+    "baseline": 0.0,
+    "bands": { "关注": 2.8, "预警": 7.1 },
+    "band_unit": "mm/s RMS（ISO 10816-3 速度烈度）",
+    "min_samples": 5000,
+    "weight": 1.0,
+    "rationale": "ISO 10816-3 中型机组：A区 <2.8 良好，B/C区 2.8~7.1 可用/不满意，D区 >7.1 不可接受。仅当现场测点确为速度 RMS 时适用；若为位移或峰值需重新标定。",
+    "calibration": "经验值待现场校准"
+  },
+
+  "temperature": {
+    "label": "温度",
+    "unit": "℃",
+    "enabled": true,
+    "mode": "absolute",
+    "baseline": 0.0,
+    "bands": { "关注": 80, "预警": 95 },
+    "band_unit": "℃（滚动轴承温度经验值）",
+    "min_samples": 5000,
+    "weight": 1.0,
+    "rationale": "滚动轴承：正常 <80℃，80~95℃ 关注，>95℃ 预警。绕组温度另需单独标定。",
+    "calibration": "经验值待现场校准"
+  }
+}

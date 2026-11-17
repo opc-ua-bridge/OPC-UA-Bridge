@@ -6,7 +6,7 @@
 import sys
 import openpyxl
 
-path = sys.argv[1] if len(sys.argv) > 1 else r'config\位点清单.xlsx'
+path = sys.argv[1] if len(sys.argv) > 1 else r'config\点位清单.xlsx'
 wb = openpyxl.load_workbook(path, read_only=True)
 lines = ['%d|%s' % (i, n) for i, n in enumerate(wb.sheetnames, start=1)]
 wb.close()

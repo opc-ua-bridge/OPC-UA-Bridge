@@ -7,7 +7,7 @@ bat 直接 type 该文件，完全避开 for /f 的编码陷阱
 import sys
 import openpyxl
 
-path = sys.argv[1] if len(sys.argv) > 1 else r'config\位点清单.xlsx'
+path = sys.argv[1] if len(sys.argv) > 1 else r'config\点位清单.xlsx'
 wb = openpyxl.load_workbook(path, read_only=True)
 names = list(wb.sheetnames)
 wb.close()
