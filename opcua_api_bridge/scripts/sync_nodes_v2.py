@@ -8,8 +8,8 @@
 --------
 1. 表格里每个 sheet 对应一个分组（如磺化 / 酸化 / 中和碱熔），
    将来新增分组只需在表格加一个 sheet，本工具与运行时均无需改代码。
-2. 每行两列：仪表实时值 + 仪表故障信号（ERR）。ERR 可为空
-   （转速类.ZZZT/.PZT/.TZT 等无故障信号属正常），此时保留 PV、不丢弃。
+2. 每行：仪表实时值 + 仪表故障信号（ERR，可为空）；仪表单位 / 仪表描述
+   仅作看板展示与搜索的元信息，不参与订阅。
 3. 只读表格 + 只生成报告，默认不修改任何生产配置。
    加 --apply 才写出 nodes.py，并自动把所用表格同步为项目内基准表
    （旧版归档到 config/history/），保证基准表与实际生效来源永不脱节。
@@ -123,7 +123,7 @@ NODE_RE = re.compile(RULES['node_id_pattern'])
 
 
 def col_roles(header, rules=None, with_detail=False):
-    """按【表头描述】定位列角色，返回 {'pv': i, 'err': i, 'unit': i}。
+    """按【表头描述】定位列角色，返回 {'pv': i, 'err': i, 'unit': i, 'desc': i}。
 
     与旧版的三点区别（换厂适配）：
       1) 角色词来自 naming_rules.json，可配；不再硬编码「单位/故障/值」。
@@ -136,7 +136,8 @@ def col_roles(header, rules=None, with_detail=False):
     R = rules or RULES
     cr = R['column_roles']
     priority = cr.get('priority', ['ignore', 'err', 'unit', 'pv'])
-    words = {r: [str(w) for w in cr.get(r, [])] for r in ('ignore', 'err', 'unit', 'pv')}
+    words = {r: [str(w) for w in cr.get(r, [])]
+             for r in ('ignore', 'err', 'unit', 'desc', 'pv')}
     roles, detail = {}, {'columns': [], 'ambiguous': [], 'ignored': []}
     for i, raw in enumerate(header):
         h = str(raw).strip() if raw is not None else ''
@@ -159,7 +160,7 @@ def col_roles(header, rules=None, with_detail=False):
 
 
 def read_table(path, rules=None, with_diagnostics=False):
-    """读取点位清单，返回 OrderedDict{分组名: {'pv','err','unit'}}。
+    """读取点位清单，返回 OrderedDict{分组名: {'pv','err','unit','desc'}}。
 
     语义一律来自表头列描述。with_diagnostics=True 时额外返回诊断字典
     （列角色映射、被拒值、未登记前缀/后缀、sheet 名问题、计数），供 Web 预览。
@@ -181,8 +182,8 @@ def read_table(path, rules=None, with_diagnostics=False):
 
     for name in wb.sheetnames:
         ws = wb[name]
-        pv, err, unit = [], OrderedDict(), OrderedDict()
-        i_pv = i_err = i_unit = None
+        pv, err, unit, desc = [], OrderedDict(), OrderedDict(), OrderedDict()
+        i_pv = i_err = i_unit = i_desc = None
 
         for r_idx, row in enumerate(ws.iter_rows(values_only=True), start=1):
             if not row:
@@ -194,6 +195,7 @@ def read_table(path, rules=None, with_diagnostics=False):
                 i_pv = roles.get('pv')
                 i_err = roles.get('err')
                 i_unit = roles.get('unit')
+                i_desc = roles.get('desc')
                 if i_pv is None:
                     headers = [str(x).strip() if x is not None else '' for x in row]
                     raise ValueError(
@@ -229,6 +231,10 @@ def read_table(path, rules=None, with_diagnostics=False):
             if u and u != 'None':
                 unit[pv_id] = u
 
+            dsc = cell(i_desc)
+            if dsc and dsc != 'None':
+                desc[pv_id] = dsc
+
             err_id = cell(i_err)
             if err_id and err_id != 'None':
                 if NODE_RE.match(err_id):
@@ -236,7 +242,7 @@ def read_table(path, rules=None, with_diagnostics=False):
                 else:
                     rejected[err_id] += 1
 
-        groups[name] = {'pv': pv, 'err': err, 'unit': unit}
+        groups[name] = {'pv': pv, 'err': err, 'unit': unit, 'desc': desc}
     wb.close()
 
     if rejected:
@@ -263,6 +269,7 @@ def read_table(path, rules=None, with_diagnostics=False):
         diagnostics['counts']['pv'] = sum(len(g['pv']) for g in groups.values())
         diagnostics['counts']['err'] = sum(len(g['err']) for g in groups.values())
         diagnostics['counts']['unit'] = sum(len(g['unit']) for g in groups.values())
+        diagnostics['counts']['desc'] = sum(len(g.get('desc', {})) for g in groups.values())
         maxlen = R['sheet_name']['max_len']
         illegal = R['sheet_name']['illegal_chars']
         seen_titles = {}
@@ -464,9 +471,9 @@ def write_nodes(groups, only_groups=None, cur=None, keep_extra=None, only_nodes=
         lines.append('    },')
     lines.append('}')
     lines.append('')
-    lines.append('# ── 仪表单位（仅作展示元信息，绝不参与订阅）──────────────')
-    lines.append('# 来源：点位清单表格的「单位」列。带「仪表」前缀的列才是订阅点位，')
-    lines.append('# 单位列只用于看板/报表显示，订阅逻辑不得读取本字典。')
+    lines.append('# ── 仪表单位 / 仪表描述（仅作展示与搜索元信息，绝不参与订阅）──────')
+    lines.append('# 来源：点位清单表格的「仪表单位」「仪表描述」列。带「仪表」前缀的列才是订阅点位，')
+    lines.append('# 这两列只用于看板/报表显示，订阅逻辑不得读取本字典。')
     lines.append('UNITS = {')
     for gname, g in sel.items():
         if not g.get('unit'):
@@ -476,7 +483,15 @@ def write_nodes(groups, only_groups=None, cur=None, keep_extra=None, only_nodes=
             lines.append('    %r: %r,' % (pv, u))
     lines.append('}')
     lines.append('')
-    # ── 语义集合：由表头列描述一次性判定，下游查集合，不再猜后缀 ──
+    lines.append('DESCRIPTIONS = {')
+    for gname, g in sel.items():
+        if not g.get('desc'):
+            continue
+        lines.append('    # %s' % gname)
+        for pv, dsc in g['desc'].items():
+            lines.append('    %r: %r,' % (pv, dsc))
+    lines.append('}')
+    lines.append('')
     lines.append('# ── 语义集合（表头列描述是唯一权威，下游零后缀判断）────────')
     lines.append('ERR_NODES = {')
     for g in sel.values():
@@ -586,6 +601,16 @@ def write_nodes(groups, only_groups=None, cur=None, keep_extra=None, only_nodes=
     lines.append('    if node in ERR_NODES:')
     lines.append('        pv = ERR_TO_PV.get(node)')
     lines.append('        return UNITS.get(pv, "") if pv else ""')
+    lines.append('    return ""')
+    lines.append('')
+    lines.append('')
+    lines.append('def desc_of(node):')
+    lines.append('    """返回仪表描述；故障点靠 ERR_TO_PV 反查其 PV 的描述，不拼后缀。"""')
+    lines.append('    if node in DESCRIPTIONS:')
+    lines.append('        return DESCRIPTIONS[node]')
+    lines.append('    if node in ERR_NODES:')
+    lines.append('        pv = ERR_TO_PV.get(node)')
+    lines.append('        return DESCRIPTIONS.get(pv, "") if pv else ""')
     lines.append('    return ""')
     lines.append('')
 

@@ -27,6 +27,12 @@
 - `config/naming_rules.json` 已补：`振动=[VT,VIT,VBT,VM]`、`频率=[FREQ,HZ,FQI]`（避开流量 FIT）。
 - **语义约定（用户 2026-11-17 明确）**：测点表里的“转速”列（表头已改“转速（搅拌）”，ZZT_* 位号）是**搅拌转速**，不是电机轴转速。导入后展示名统一为“搅拌转速”；不得用铭牌额定转速（1480 r/min）作其基线或阈值，评级仍走相对自身基线 ±5%/±10%。报告铭牌里的“额定转速”已标注“非搅拌转速”。`points_by_kind()` 同时接受“转速”和“搅拌转速”。
 
+## 仪表描述列（2026-11-18）
+
+- 点位清单表头现为 `序号/仪表实时值/仪表单位/仪表描述/仪表故障信号`；`naming_rules.json` 新增 `desc` 角色，`sync_nodes_v2.py` 生成 `DESCRIPTIONS` + `desc_of()`（ERR 反查 PV 描述），API `/api/v1/config/nodes` 每节点带 `desc`，V4 卡片显示描述且卡片/故障搜索均支持「位号或描述」。空白模板表头已同步。改 `main_v1_7.py` 后需重启 OPCUABridge；纯 nodes.py 元数据变化且订阅零增删时无需重连 OPC。
+- **JS 判断「不包含」必须写 `indexOf(q) < 0`，禁止 `!str.indexOf(q)`**：`-1` 是 truthy，取反恒 false 会让筛选失效（本次卡片/故障搜索全部点位保留，用户实测发现）。
+- 搜索历史（2026-11-18）：`users.db` 的 `search_history` 表（username+keyword 主键、hit_count 累加、updated_at 顶最新），API `GET/POST/DELETE /api/v1/search-history` + `DELETE /api/v1/search-history/all`，隔离键取 `get_current_user()["username"]`；V4 搜索框下拉可填入/单删/清空，永久保留无自动淘汰。相关代码在 `src/auth/users.py` + `main_v1_7.py` 用户段后 + `dashboard_v4.html`。
+
 ## 失败经验
 
 - Windows PowerShell 5.1 读取 UTF-8 无 BOM 的 `.ps1` 会按 ANSI 解码：中文注释/提示乱码后可能把引号解析坏，报“字符串缺少终止符”。本项目 `.ps1` 统一纯 ASCII 文案，或显式 UTF-8 with BOM。安装脚本已按纯 ASCII 写法通过 Parser 检查。

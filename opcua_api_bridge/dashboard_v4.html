@@ -20,6 +20,8 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; b
 .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; cursor: pointer; transition: border-color 0.15s; }
 .card:hover { border-color: var(--accent); }
 .card .label { font-size: 11px; color: var(--text2); margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card .desc { font-size: 11px; color: var(--text); opacity: .85; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card .desc:empty { display: none; }
 .card .value { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .card .unit { font-size: 12px; color: var(--text2); margin-left: 4px; }
 .card .meta { font-size: 10px; color: var(--text2); margin-top: 4px; }
@@ -31,6 +33,23 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; b
 .fb-label { font-size:11px; color:var(--text2); white-space:nowrap; }
 .fb-item select { background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:5px 8px; font-size:12px; outline:none; }
 .fb-search { background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:5px 9px; font-size:12px; outline:none; width:150px; }
+/* 搜索历史下拉：按账号隔离，永久保留 */
+.search-history-wrap { position:relative; }
+.sh-panel { display:none; position:absolute; top:calc(100% + 5px); left:0; z-index:210; background:var(--card); border:1px solid var(--border); border-radius:8px; min-width:280px; max-width:360px; max-height:320px; overflow-y:auto; box-shadow:0 10px 28px rgba(0,0,0,.5); }
+.sh-panel.open { display:block; }
+.sh-head { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 11px; border-bottom:1px solid var(--border); font-size:12px; color:var(--text); white-space:nowrap; }
+.sh-hint { font-size:10px; color:var(--text2); }
+.sh-clear { background:none; border:none; color:var(--red); font-size:11px; cursor:pointer; padding:2px 4px; }
+.sh-clear:hover { text-decoration:underline; }
+.sh-list { max-height:270px; overflow-y:auto; }
+.sh-item { display:flex; align-items:center; gap:6px; padding:7px 11px; font-size:12px; cursor:pointer; border-bottom:1px solid rgba(48,54,61,.4); }
+.sh-item:hover { background:rgba(88,166,255,.08); }
+.sh-tip { padding:7px 11px; font-size:10px; color:var(--text2); border-top:1px solid var(--border); cursor:default; }
+.sh-kw { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text); }
+.sh-count { font-size:10px; color:var(--text2); }
+.sh-del { background:none; border:none; color:var(--text2); font-size:14px; cursor:pointer; padding:0 4px; line-height:1; }
+.sh-del:hover { color:var(--red); }
+.sh-empty { padding:14px 11px; font-size:11px; color:var(--text2); text-align:center; }
 .fb-btn { background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:5px 10px; font-size:12px; cursor:pointer; }
 .fb-btn:hover { border-color:var(--accent); }
 .fb-right { margin-left:auto; display:flex; align-items:center; gap:10px; }
@@ -340,7 +359,17 @@ table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
         </div>
       </div>
 
-      <input type="text" id="cardSearch" class="fb-search" placeholder="🔍 搜索位号..." oninput="applyFilters()" aria-label="搜索位号">
+      <div class="search-history-wrap">
+        <input type="text" id="cardSearch" class="fb-search" placeholder="🔍 搜索位号或描述..." oninput="onSearchInput()" onfocus="onSearchFocus()" onkeydown="onSearchKeydown(event)" autocomplete="off" aria-label="搜索位号或描述">
+        <div class="sh-panel" id="searchHistoryPanel">
+          <div class="sh-head">
+            <span>搜索历史 <span class="sh-hint">（仅自己可见，永久保留）</span></span>
+            <button class="sh-clear" onclick="clearAllSearchHistory(event)" title="清空全部搜索记录">清空全部</button>
+          </div>
+          <div class="sh-list" id="searchHistoryList"></div>
+          <div class="sh-tip">搜索位号或者描述后按回车会自动保存搜索记录</div>
+        </div>
+      </div>
 
       <button class="fb-btn" onclick="selectAllFiltered()" title="把当前筛选出的点位全部加入查询篮（最多 20 个）">全选当前筛选结果</button>
 
@@ -1255,7 +1284,7 @@ function shortId(id) {
   const p = nsPrefix(), s = String(id || '');
   return s.indexOf(p) === 0 ? s.slice(p.length) : s;
 }
-let ALL_POINTS  = [];    // 全部实时值点位 [{id, unit, err, kind, group}]
+let ALL_POINTS  = [];    // 全部实时值点位 [{id, unit, desc, err, kind, group}]
 let BATCH_NODES = [];    // 批量读取清单：实时值 + 其故障信号
 let latestVals  = {};    // node_id -> {value, quality}
 const basket    = new Set();   // 历史查询篮（跨筛选保留）
@@ -1278,7 +1307,7 @@ async function loadConfig(resetAfterSync) {
   ALL_POINTS = [];
   for (const g of CONFIG.groups) {
     for (const n of g.nodes) {
-      ALL_POINTS.push({ id: n.id, unit: n.unit, err: n.err, kind: n.kind, group: g.name });
+      ALL_POINTS.push({ id: n.id, unit: n.unit, desc: n.desc || '', err: n.err, kind: n.kind, group: g.name });
     }
   }
   UNIT_MAP = {};
@@ -1388,7 +1417,8 @@ function filteredPoints() {
     } else {
       return false;
     }
-    if (q && p.id.toLowerCase().indexOf(q) < 0) return false;
+    if (q && p.id.toLowerCase().indexOf(q) < 0
+      && (p.desc || '').toLowerCase().indexOf(q) < 0) return false;
     return true;
   });
 }
@@ -1396,6 +1426,101 @@ function applyFilters() {
   updateMsLabel();
   renderCardsFromState();
 }
+
+// ---------- 搜索历史（后端按登录账号隔离，永久保留）----------
+let SH_ITEMS = [];              // 当前账号的搜索历史 [{keyword, hit_count, updated_at}]
+
+async function onSearchFocus() {
+  document.getElementById('searchHistoryPanel').classList.add('open');
+  await loadSearchHistory();
+}
+function onSearchInput() {
+  applyFilters();               // 只实时筛选，不记录历史（历史仅在按回车时写入）
+}
+function onSearchKeydown(e) {
+  if (e.key === 'Enter') {
+    const kw = (document.getElementById('cardSearch').value || '').trim();
+    if (kw) recordSearchHistory(kw);   // 只有按回车才写入历史
+    document.getElementById('searchHistoryPanel').classList.remove('open');
+    applyFilters();
+  } else if (e.key === 'Escape') {
+    document.getElementById('searchHistoryPanel').classList.remove('open');
+  }
+}
+async function loadSearchHistory() {
+  try {
+    const resp = await authFetch('/api/v1/search-history');
+    if (!resp.ok) return;
+    SH_ITEMS = (await resp.json()).items || [];
+    renderSearchHistory();
+  } catch (e) { /* 历史加载失败不影响搜索本身 */ }
+}
+async function recordSearchHistory(kw) {
+  try {
+    const resp = await authFetch('/api/v1/search-history', {
+      method: 'POST', body: JSON.stringify({ keyword: kw })
+    });
+    if (resp.ok) {
+      // 本地即时反映：命中已有则计数+1并顶到最前，否则插到最前
+      const hit = SH_ITEMS.find(x => x.keyword === kw);
+      if (hit) { hit.hit_count = (hit.hit_count || 1) + 1; hit.updated_at = Date.now() / 1000; }
+      else SH_ITEMS.unshift({ keyword: kw, hit_count: 1, updated_at: Date.now() / 1000 });
+      SH_ITEMS.sort((a, b) => b.updated_at - a.updated_at);
+      if (document.getElementById('searchHistoryPanel').classList.contains('open')) renderSearchHistory();
+    }
+  } catch (e) { /* 记录失败静默，不打断筛选 */ }
+}
+function shEscape(s) {
+  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function renderSearchHistory() {
+  const box = document.getElementById('searchHistoryList');
+  if (!box) return;
+  if (!SH_ITEMS.length) {
+    box.innerHTML = '<div class="sh-empty">暂无搜索记录。搜索位号或者描述后按回车会自动保存。</div>';
+    return;
+  }
+  box.innerHTML = SH_ITEMS.map((it, i) =>
+    '<div class="sh-item" onclick="pickSearchHistory(' + i + ')">' +
+      '<span class="sh-kw" title="' + shEscape(it.keyword) + '">' + shEscape(it.keyword) + '</span>' +
+      (it.hit_count > 1 ? '<span class="sh-count">×' + it.hit_count + '</span>' : '') +
+      '<button class="sh-del" title="删除这条记录" onclick="deleteSearchHistoryItem(event,' + i + ')">✕</button>' +
+    '</div>').join('');
+}
+function pickSearchHistory(i) {
+  const it = SH_ITEMS[i];
+  if (!it) return;
+  document.getElementById('cardSearch').value = it.keyword;
+  document.getElementById('searchHistoryPanel').classList.remove('open');
+  applyFilters();
+}
+async function deleteSearchHistoryItem(e, i) {
+  e.stopPropagation();          // 别触发外层的「填入搜索」
+  const it = SH_ITEMS[i];
+  if (!it) return;
+  try {
+    await authFetch('/api/v1/search-history?keyword=' + encodeURIComponent(it.keyword),
+                    { method: 'DELETE' });
+    SH_ITEMS.splice(i, 1);
+    renderSearchHistory();
+  } catch (err) { toast('删除失败：' + (err.message || err)); }
+}
+async function clearAllSearchHistory(e) {
+  if (e) e.stopPropagation();
+  try {
+    await authFetch('/api/v1/search-history/all', { method: 'DELETE' });
+    SH_ITEMS = [];
+    renderSearchHistory();
+    toast('搜索历史已清空（只清除了自己的）');
+  } catch (err) { toast('清空失败：' + (err.message || err)); }
+}
+document.addEventListener('click', e => {
+  if (!e.target.closest('.search-history-wrap')) {
+    const p = document.getElementById('searchHistoryPanel');
+    if (p) p.classList.remove('open');
+  }
+});
 
 // ---------- 查询篮 ----------
 function toggleBasket(id) {
@@ -1469,6 +1594,7 @@ function renderCardsFromState() {
       '" data-card-node="' + p.id + '" onclick="openPopup(\'' + p.id + '\')">' +
       '<span class="card-check" onclick="event.stopPropagation();toggleBasket(\'' + p.id + '\')" title="加入/移出查询篮"></span>' +
       '<div class="label" title="' + p.group + ' · ' + p.id + '">' + p.id + '</div>' +
+      '<div class="desc" title="' + (p.desc || '').replace(/"/g, '&quot;') + '">' + (p.desc || '') + '</div>' +
       '<div class="value">' + val + '<span class="unit">' + unitText(p.unit) + '</span></div>' +
       '<div class="meta"><span style="color:' + (good ? 'var(--green)' : 'var(--red)') + '">' + errTxt +
       '</span> · ' + p.group + '</div></div>';
@@ -1623,7 +1749,7 @@ function buildErrPoints() {
   for (const p of ALL_POINTS) {
     if (p.err && !seen.has(p.err)) {
       seen.add(p.err);
-      ERR_POINTS.push({ id: p.err, group: p.group, kind: p.kind });
+      ERR_POINTS.push({ id: p.err, group: p.group, kind: p.kind, desc: p.desc || '' });
     }
   }
 }
@@ -1654,7 +1780,8 @@ function faultCandidates() {
   return ERR_POINTS.filter(e => {
     if (gs.length && gs.indexOf(e.group) < 0) return false;
     if (ks.length && ks.indexOf(e.kind) < 0)  return false;
-    if (q && e.id.toLowerCase().indexOf(q) < 0) return false;
+    if (q && e.id.toLowerCase().indexOf(q) < 0
+      && (e.desc || '').toLowerCase().indexOf(q) < 0) return false;
     return true;
   });
 }
@@ -2760,6 +2887,7 @@ function renderSyncPreview(d) {
     `<b>新增仪表类型</b>：${(diff.kinds_added || []).map(syncEsc).join('、') || '无'}`,
     `<b>删除仪表类型</b>：${(diff.kinds_removed || []).map(syncEsc).join('、') || '无'}`,
     `<b>单位变化</b>：${(diff.unit_changes || []).length} 项`,
+    `<b>描述变化</b>：${(diff.desc_changes || []).length} 项`,
     `<b>新增点位</b>（前 30）：${(diff.nodes_added || []).slice(0, 30).map(syncEsc).join('、') || '无'}`,
     `<b>删除点位</b>（前 30）：${(diff.nodes_removed || []).slice(0, 30).map(syncEsc).join('、') || '无'}`,
   ];

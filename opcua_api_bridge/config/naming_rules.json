@@ -3,11 +3,12 @@
   "version": 1,
 
   "column_roles": {
-    "_note": "按 priority 顺序对表头做词表包含匹配，命中即定角色；同一角色命中多列取最左列并在预览告警。认不出 pv 列时硬失败，禁止回退固定列号。",
-    "priority": ["ignore", "err", "unit", "pv"],
+    "_note": "按 priority 顺序对表头做词表包含匹配，命中即定角色；同一角色命中多列取最左列并在预览告警。认不出 pv 列时硬失败，禁止回退固定列号。desc（仪表描述）仅作看板展示与描述搜索的元信息，不参与订阅。",
+    "priority": ["ignore", "err", "unit", "desc", "pv"],
     "ignore": ["序号", "编号", "备注", "No", "NO", "Index", "Remark", "联锁", "联锁信号", "联锁状态", "Interlock"],
     "err": ["故障", "报警", "异常", "Alarm", "Fault", "ERR"],
     "unit": ["单位", "工程单位", "Unit", "EngUnit"],
+    "desc": ["描述", "说明", "Description", "Desc"],
     "pv": ["实时值", "测量值", "位号", "点位", "仪表实时值", "Tag", "Point", "PV"]
   },
 

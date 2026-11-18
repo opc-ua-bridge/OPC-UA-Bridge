@@ -604,6 +604,41 @@ async def admin_unbind_totp(username: str, admin: Dict[str, Any] = Depends(requi
     return {"message": f"账号 {username} 的动态口令已解绑"}
 
 
+# ==================== 搜索历史（按账号隔离，永久保留） ====================
+# 每个账号只看得到自己的搜索记录：隔离键一律取 get_current_user 的 username，
+# 绝不相信前端传来的用户名。admin 搜过的词 ope1 看不到，反之亦然。
+class SearchKeywordRequest(BaseModel):
+    keyword: str = Field(..., description="搜索过的位号或描述关键词")
+
+
+@app.get("/api/v1/search-history", tags=["搜索历史"], summary="我的搜索历史（按最近使用倒序）")
+async def get_search_history(user: Dict[str, Any] = Depends(get_current_user)):
+    items = await asyncio.to_thread(user_store.list_search_history, user["username"])
+    return {"items": items, "count": len(items)}
+
+
+@app.post("/api/v1/search-history", tags=["搜索历史"], summary="记录一次搜索")
+async def add_search_history(req: SearchKeywordRequest,
+                             user: Dict[str, Any] = Depends(get_current_user)):
+    kw = (req.keyword or "").strip()
+    if not kw:
+        return {"message": "空关键词已忽略", "recorded": False}
+    await asyncio.to_thread(user_store.add_search_history, user["username"], kw)
+    return {"message": "已记录", "recorded": True, "keyword": kw[:100]}
+
+
+@app.delete("/api/v1/search-history", tags=["搜索历史"], summary="删除我的单条搜索记录")
+async def delete_search_history(keyword: str, user: Dict[str, Any] = Depends(get_current_user)):
+    await asyncio.to_thread(user_store.delete_search_history, user["username"], keyword)
+    return {"message": "已删除该条记录"}
+
+
+@app.delete("/api/v1/search-history/all", tags=["搜索历史"], summary="清空我的全部搜索记录")
+async def clear_search_history(user: Dict[str, Any] = Depends(get_current_user)):
+    await asyncio.to_thread(user_store.clear_search_history, user["username"])
+    return {"message": "搜索历史已清空"}
+
+
 # 节点管理路由
 @app.get("/api/v1/nodes", tags=["节点管理"])
 async def get_nodes(
@@ -803,7 +838,7 @@ async def get_config_nodes(user: str = Depends(get_current_user)):
     位点表同步，是看板分组/单位/类型的唯一权威来源。
 
     返回结构：
-      groups: [{name, order, nodes:[{id, unit, err, kind}]}]  只含实时值(PV/VALUE)
+      groups: [{name, order, nodes:[{id, unit, desc, err, kind}]}]  只含实时值(PV/VALUE)
       kinds : [{code, label, count}]  仪表类型及其数量，供筛选下拉使用
       total : 实时值点位总数
     """
@@ -820,6 +855,8 @@ async def get_config_nodes(user: str = Depends(get_current_user)):
     # 旧版 nodes.py 没有语义集合时退回本地最小实现，保证可回退。
     unit_of = getattr(N, "unit_of", None) or (
         lambda node: (getattr(N, "UNITS", {}) or {}).get(node, ""))
+    desc_of = getattr(N, "desc_of", None) or (
+        lambda node: (getattr(N, "DESCRIPTIONS", {}) or {}).get(node, ""))
     sep = getattr(N, "KIND_SEPARATOR", "_")
     labels = getattr(N, "KIND_LABELS", None) or KIND_LABELS
     ns = getattr(N, "NS", "ns=1;s=")
@@ -840,6 +877,7 @@ async def get_config_nodes(user: str = Depends(get_current_user)):
             items.append({
                 "id": pv,
                 "unit": unit_of(pv),
+                "desc": desc_of(pv),
                 "err": d.get("err", {}).get(pv),
                 "kind": kind,
             })

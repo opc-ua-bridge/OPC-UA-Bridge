@@ -255,6 +255,7 @@ def create_preview(data: bytes, filename: str, username: str,
         old_kinds = {pv.split(sep)[0] for g in old_groups
                      for pv in cur.GROUPS[g]["pv"]}
         old_units = dict(getattr(cur, "UNITS", {}) or {})
+        old_descs = dict(getattr(cur, "DESCRIPTIONS", {}) or {})
     except Exception as e:
         raise SyncError(500, "读取当前生效清单失败：%s" % e)
 
@@ -264,11 +265,18 @@ def create_preview(data: bytes, filename: str, username: str,
     new_groups = list(groups.keys())
     new_kinds = {pv.split(sep)[0] for g in groups.values() for pv in g["pv"]}
     new_units = {pv: u for g in groups.values() for pv, u in g["unit"].items()}
+    new_descs = {pv: d for g in groups.values() for pv, d in (g.get("desc") or {}).items()}
 
     unit_changes = [
         {"node": k, "old": old_units.get(k, ""), "new": v}
         for k, v in sorted(new_units.items())
         if k in old_units and old_units[k] != v
+    ]
+
+    desc_changes = [
+        {"node": k, "old": old_descs.get(k, ""), "new": v}
+        for k, v in sorted(new_descs.items())
+        if k in old_descs and old_descs[k] != v
     ]
 
     diff = {
@@ -280,6 +288,7 @@ def create_preview(data: bytes, filename: str, username: str,
         "kinds_added": sorted(new_kinds - old_kinds),
         "kinds_removed": sorted(old_kinds - new_kinds),
         "unit_changes": unit_changes,
+        "desc_changes": desc_changes,
         "column_roles": diag.get("sheets", {}),
         "overlap_ratio": round(len(old_nodes & new_nodes) / max(old_count, 1), 3),
     }

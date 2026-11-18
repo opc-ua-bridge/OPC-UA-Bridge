@@ -63,6 +63,18 @@ CREATE TABLE IF NOT EXISTS users (
     last_login_at  REAL
 );
 CREATE INDEX IF NOT EXISTS idx_users_active ON users(active);
+
+-- 看板搜索框历史：按账号隔离，永久保留（仅用户主动删/清空）。
+-- 同一账号同一关键词只留一条，重复搜索累加 hit_count 并把 updated_at 顶到最新。
+CREATE TABLE IF NOT EXISTS search_history (
+    username   TEXT NOT NULL,
+    keyword    TEXT NOT NULL,
+    hit_count  INTEGER NOT NULL DEFAULT 1,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (username, keyword)
+);
+CREATE INDEX IF NOT EXISTS idx_search_history_user ON search_history(username, updated_at DESC);
 """
 
 
@@ -300,3 +312,58 @@ def admin_count() -> int:
         return int(conn.execute(
             "SELECT COUNT(*) FROM users WHERE role='admin' AND active=1"
         ).fetchone()[0])
+
+
+# --------------------------------------------------------------------------
+# 看板搜索历史（按账号隔离，永久保留，仅用户主动删除）
+# --------------------------------------------------------------------------
+def add_search_history(username: str, keyword: str) -> None:
+    """记录一次搜索。同一账号同一关键词累加次数并顶到最新；空词忽略。
+
+    永久保留：系统不做任何自动过期/淘汰，只有用户主动删除单条或清空才会消失。
+    """
+    kw = (keyword or "").strip()
+    if not kw or not username:
+        return
+    now = time.time()
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO search_history (username, keyword, hit_count, created_at, updated_at)"
+            " VALUES (?,?,1,?,?)"
+            " ON CONFLICT(username, keyword) DO UPDATE SET"
+            " hit_count = hit_count + 1, updated_at = excluded.updated_at",
+            (username, kw[:100], now, now),
+        )
+
+
+def list_search_history(username: str, limit: int = 50) -> List[Dict[str, Any]]:
+    """某账号的搜索历史，按最近使用倒序。"""
+    if not username:
+        return []
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT keyword, hit_count, created_at, updated_at FROM search_history"
+            " WHERE username = ? ORDER BY updated_at DESC LIMIT ?",
+            (username, max(1, min(int(limit or 50), 200))),
+        ).fetchall()
+    return [{"keyword": r["keyword"], "hit_count": int(r["hit_count"]),
+             "updated_at": r["updated_at"]} for r in rows]
+
+
+def delete_search_history(username: str, keyword: str) -> None:
+    """删除某账号的一条搜索记录（关键词精确匹配，不影响其它账号）。"""
+    if not username:
+        return
+    with _connect() as conn:
+        conn.execute(
+            "DELETE FROM search_history WHERE username = ? AND keyword = ?",
+            (username, (keyword or "").strip()),
+        )
+
+
+def clear_search_history(username: str) -> None:
+    """清空某账号的全部搜索记录（不影响其它账号）。"""
+    if not username:
+        return
+    with _connect() as conn:
+        conn.execute("DELETE FROM search_history WHERE username = ?", (username,))
