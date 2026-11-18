@@ -13,11 +13,11 @@
     python scripts/import_motor_table.py                 # 导入并写盘
     python scripts/import_motor_table.py --dry-run       # 只打印 diff，不写任何文件
     python scripts/import_motor_table.py --table 路径    # 指定表格
-    python scripts/import_motor_table.py --sync-points   # 额外把新位号追加进点位清单.xlsx
+    python scripts/import_motor_table.py --check-points  # 检查表格里是否有未登记到点位清单的新位号（只读，不改文件）
 
 注意：新增测点必须先在 config/点位清单.xlsx 登记并完成前端点位同步，SQLite 才有
-历史数据，电机周报才能显示数值。--sync-points 只做「追加到位号清单」这一步，
-前端同步仍需在看板点一次。
+历史数据，电机周报才能显示数值。--check-points 只检查并提醒，绝不修改点位清单；
+脚本不会自动写入位号，需用户自行登记后再去看板点一次「点位同步」。
 """
 
 from __future__ import annotations
@@ -362,49 +362,44 @@ def diff_with_old(new_cfg: Dict[str, Any]) -> None:
     print("=================================\n")
 
 
-def sync_points(new_cfg: Dict[str, Any]) -> None:
-    """把表格里尚未在点位清单登记的新位号追加到「电机」工段 sheet。"""
+def check_new_points(new_cfg: Dict[str, Any]) -> bool:
+    """只检查表格里是否有尚未登记到点位清单的新位号，绝不修改任何文件。
+
+    返回 True 表示发现了未登记的位号 —— 用户需自行把位号加进点位清单，
+    再去前端点一次「点位同步」，SQLite 才会有历史数据。
+    """
     if not POINTS_XLSX.exists():
-        print(f"[WARN] 点位清单不存在，跳过 --sync-points：{POINTS_XLSX}")
-        return
+        print(f"[WARN] 点位清单不存在，无法核对新位号：{POINTS_XLSX}")
+        return False
     try:
         from openpyxl import load_workbook
     except ImportError:
-        print("[WARN] 缺少 openpyxl，跳过 --sync-points")
-        return
+        print("[WARN] 缺少 openpyxl，无法核对新位号")
+        return False
 
     wanted = []
     for m in new_cfg["motors"]:
         for code, p in (m.get("points") or {}).items():
             wanted.append((p["short_name"], p.get("unit", ""), code))
-    wb = load_workbook(POINTS_XLSX)
+    wb = load_workbook(POINTS_XLSX, read_only=True, data_only=True)
     known = set()
     for ws in wb.worksheets:
         for row in ws.iter_rows(values_only=True):
             for cell in row:
                 if cell:
                     known.add(str(cell).strip())
+    wb.close()
 
     missing = [(s, u, c) for s, u, c in wanted if s not in known]
     if not missing:
-        print("[OK] 点位清单已包含全部电机测点，无需追加")
-        wb.close()
-        return
+        print("[OK] 表格里的电机位号都已登记在点位清单，无新增。")
+        return False
 
-    if "电机" in wb.sheetnames:
-        ws = wb["电机"]
-    else:
-        ws = wb.create_sheet("电机")
-        ws.append(["序号", "仪表实时值", "单位", "仪表故障信号"])
-    start = ws.max_row
-    for i, (short, unit, _) in enumerate(missing, 1):
-        ws.append([start + i - 1, short, unit, ""])
-    wb.save(POINTS_XLSX)
-    wb.close()
-    print(f"[OK] 已向点位清单「电机」工段追加 {len(missing)} 个测点位号：")
+    print(f"[提醒] 发现 {len(missing)} 个电机位号还没登记到 config/点位清单.xlsx：")
     for short, unit, code in missing:
         print(f"     {short} ({unit}) [{code}]")
-    print("     请再到看板执行一次「点位同步」使其进入订阅与报表。")
+    print("     请自行加进点位清单，再去前端看板执行一次「点位同步」。")
+    return True
 
 
 def main() -> int:
@@ -412,7 +407,7 @@ def main() -> int:
     parser.add_argument("--table", type=Path, default=DEFAULT_TABLE, help="电机测点表路径")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="motors.json 输出路径")
     parser.add_argument("--dry-run", action="store_true", help="只打印 diff，不写文件")
-    parser.add_argument("--sync-points", action="store_true", help="把新位号追加进点位清单.xlsx")
+    parser.add_argument("--check-points", action="store_true", help="检查是否有未登记到点位清单的新位号（只读不写）")
     args = parser.parse_args()
 
     rules = _load_rules()
@@ -442,8 +437,10 @@ def main() -> int:
     args.out.write_text(json.dumps(new_cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"[OK] 已生成 {args.out.relative_to(PROJECT_DIR)}：{len(new_cfg['motors'])} 台电机")
 
-    if args.sync_points:
-        sync_points(new_cfg)
+    if args.check_points:
+        added = check_new_points(new_cfg)
+        if added:
+            print("[HAS_NEW_POINTS]")
     return 0
 
 

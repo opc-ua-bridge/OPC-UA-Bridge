@@ -560,6 +560,7 @@ TIT 温度 / FIT 流量 / PIT 压力 / IIAS 电流 / LIT 液位 / AIT 分析仪 
 | 2026-10-23 | 记忆精简归档；更正"NSSM 退出码 2 不重启"的错误结论 |
 | 2026-11-10 | 新增 `docs/换厂同步项目代办.md`；推送受网络 DPI 干扰，换网后成功 |
 | 2026-11-13 | 看板报表导出（V1.6 / dashboard_v3 / web_report.py）上线并验收通过；NSSM 切到 main_v1_6 |
+| 2026-11-19 | 新增「双击同步电机测点表.bat」；import_motor_table.py 的 --sync-points 改为只读的 --check-points（只提醒不写点位清单） |
 
 ---
 
@@ -586,3 +587,18 @@ TIT 温度 / FIT 流量 / PIT 压力 / IIAS 电流 / LIT 液位 / AIT 分析仪 
 - **心跳补点无白名单过滤**：`client.py` 心跳遍历 `_value_cache` 直接写 `source=heartbeat`，任何「删除点位」方案都必须同时清缓存，否则历史库持续产生垃圾行。
 - **虚假位号测试安全**：asyncua 传节点列表时失败项返回 StatusCode 不抛异常，`batch_read()` 从缓存读不抛异常，假位号不污染历史库；卡片显示 `--` + 红框 Bad 属正确结果，测完必须复原。
 - **本仓库调研不要派 Explore 子代理**（曾卡住不返回），直接 Bash/Read 更快。
+
+## 17. 电机测点表双击同步工具（2026-11-19）
+
+**用户诉求**：改完 `config/电机测点表.xlsx` 不想敲命令行，双击即跑。交付项目根目录 `同步电机测点表.bat`（菜单 1预览/2正式/0退出）+ 改造 `scripts/import_motor_table.py`。不动服务、不动任何冻结版本。
+
+**真相源口径不变**：表格即真相源，`motors.json` 由表格重建、覆盖前自动备份到 `config/history/`。周报只读 motors.json，改表后必须跑一次导入才生效。
+
+**关键决策（用户逐条确认）**：初版 2/3 两个同步选项合并为一个；最终用户定调「点位清单我自己加，你只提醒」→ `sync_points()`（会建「电机」sheet 写 Excel）整体换成只读 `check_new_points()`，参数 `--sync-points`→`--check-points`，发现未登记位号只打印 `[HAS_NEW_POINTS]` 标记，bat 据此弹提醒（手动加清单 + 前端点位同步）。**脚本绝不写点位清单**（hash 验证前后一致）。当前 20 个电机位号已全在「磺化」sheet，无新增时不误报。
+
+**bat 编写铁律（踩坑）**：
+- 含中文/反斜杠的 bat 一律 `Write` UTF-8 临时文件 → `iconv -f UTF-8 -t GBK | sed 's/$/\r/'` 落盘 → 删临时文件。**禁用 Bash printf 直写**（路径被转义成 `C://Users//...`）。
+- 桌面 .lnk 快捷方式用 `New-Object -ComObject WScript.Shell` 会被安全策略拦；且用户不要桌面文件，只保留项目根目录 bat。
+- `call :RUN` 必须带完整脚本路径（漏写会把 `--dry-run` 当 python 参数报 unknown option）。
+- 子程序内不要提前 `del` 日志，否则后续 `findstr` 标记检不到；删除放检查之后。
+- 测 bat 的 findstr 逻辑要写独立 GBK bat 在 cmd 里跑，从 Git Bash 塞引号参数会假阴性。调试完清理 `%TEMP%\motor_sync_out.txt` 和 `*_test.bat`。
