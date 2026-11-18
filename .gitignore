@@ -24,6 +24,7 @@ data/
 logs/
 opcua_api_bridge/reporter/logs/
 opcua_api_bridge/reporter/*.log
+opcua_api_bridge/reporter/*.log.*
 opcua_api_bridge/reporter/*.xlsx
 opcua_api_bridge/reporter/output/
 

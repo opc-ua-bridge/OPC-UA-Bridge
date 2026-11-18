@@ -3,7 +3,7 @@
 Idempotently register or update the two NSSM services for OPC-UA-Bridge.
 
 .DESCRIPTION
-- OPCUABridge   : uvicorn src.api.main_v1_7:app, bound to 127.0.0.1:8000 only
+- OPCUABridge   : uvicorn src.api.main_v1_7:app, bound to 0.0.0.0:8000 (LAN accessible)
 - OPCUAScheduler: reporter/scheduler_v3.py
 - Existing services are updated in place. Nothing is deleted or recreated.
 - If a service is not managed by NSSM, the script stops with an error.
@@ -115,8 +115,8 @@ Write-Host "[=] Project directory: $ProjectDir"
 Install-OrUpdateService `
     -Name 'OPCUABridge' `
     -DisplayName 'OPCUABridge' `
-    -Description 'OPC UA REST API Bridge (V1.7 / 127.0.0.1:8000)' `
-    -AppParameters '-m uvicorn src.api.main_v1_7:app --host 127.0.0.1 --port 8000' `
+    -Description 'OPC UA REST API Bridge (V1.7 / 0.0.0.0:8000)' `
+    -AppParameters '-m uvicorn src.api.main_v1_7:app --host 0.0.0.0 --port 8000' `
     -StdOut (Join-Path $logsDir 'bridge_stdout.log') `
     -StdErr (Join-Path $logsDir 'bridge_stderr.log') `
     -RestartDelay 60000

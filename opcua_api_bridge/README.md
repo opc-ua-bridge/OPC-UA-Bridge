@@ -29,12 +29,14 @@ pip install -r requirements.txt
 cp .env.example .env
 # 修改 OPCUA_ENDPOINT；同构厂 OPCUA_SECURITY_* 留空即可
 
-# 3. 启动（只监听回环，不暴露局域网）
-python -m uvicorn src.api.main_v1_7:app --host 127.0.0.1 --port 8000 --reload
+# 3. 启动（监听所有网卡，局域网可直接访问）
+python -m uvicorn src.api.main_v1_7:app --host 0.0.0.0 --port 8000 --reload
 ```
 
 浏览器打开 http://127.0.0.1:8000/dashboard 进入看板；
+局域网内其它设备用 http://<本机局域网IP>:8000/dashboard（如 http://<IP>:8000/dashboard）；
 http://127.0.0.1:8000/docs 查看交互式 API 文档。
+> 本机局域网 IP 可用 `ipconfig` 查「IPv4 地址」；确保对应网卡为「已连接」状态，防火墙放行 TCP 8000。
 `src.api.main:app` 是稳定别名，等同于 `src.api.main_v1_7:app`，供历史文档/测试兼容。
 
 ### 方式二：Windows 生产部署（推荐）
@@ -46,7 +48,8 @@ powershell -ExecutionPolicy Bypass -File .\install_service.ps1
 ```
 
 脚本会幂等注册 / 更新 `OPCUABridge` 与 `OPCUAScheduler`，并显式使用
-`src.api.main_v1_7:app` + `127.0.0.1:8000`。已有服务只更新参数，不删除重建。
+`src.api.main_v1_7:app` + `0.0.0.0:8000`（监听所有网卡，局域网可直接访问）。已有服务只更新参数，不删除重建。
+如需改回仅本机访问，把安装脚本与 NSSM 参数中的 `--host 0.0.0.0` 改回 `--host 127.0.0.1` 并重启服务。
 
 ### 方式三：Docker Compose（实验性，不替代 NSSM）
 
@@ -57,9 +60,11 @@ docker compose logs -f opcua-bridge
 
 | 服务 | 地址 |
 |------|------|
-| API | http://127.0.0.1:8000 |
+| API（本机） | http://127.0.0.1:8000 |
+| API（局域网） | http://<本机局域网IP>:8000 |
 | API 文档 | http://127.0.0.1:8000/docs |
-| 看板 | http://127.0.0.1:8000/dashboard |
+| 看板（本机） | http://127.0.0.1:8000/dashboard |
+| 看板（局域网） | http://<本机局域网IP>:8000/dashboard |
 
 ## 主要 API
 

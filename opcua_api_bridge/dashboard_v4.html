@@ -1492,6 +1492,7 @@ function pickSearchHistory(i) {
   const it = SH_ITEMS[i];
   if (!it) return;
   document.getElementById('cardSearch').value = it.keyword;
+  recordSearchHistory(it.keyword);   // 点选历史也算一次搜索：次数+1并顶到最前
   document.getElementById('searchHistoryPanel').classList.remove('open');
   applyFilters();
 }
