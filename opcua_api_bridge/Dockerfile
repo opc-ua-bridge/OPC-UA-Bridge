@@ -41,5 +41,5 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
     CMD curl -f http://localhost:8000/metrics || exit 1
 
-CMD ["python", "-m", "uvicorn", "src.api.main_v1_7:app", \
+CMD ["python", "-m", "uvicorn", "src.api.main_v1_8:app", \
      "--host", "0.0.0.0", "--port", "8000"]

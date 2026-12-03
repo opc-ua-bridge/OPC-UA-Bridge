@@ -17,7 +17,7 @@ Author: WorkBuddy SRE
   - 电流漂移：|Δ稳态均值/基线| <2% 正常 / 2~5% 关注 / >5% 预警
   - 波动增长：标准差增幅 <10% 正常 / 10~30% 关注 / >30% 预警
   - 负载率  ：30~95% 正常 / >95% 超载预警 / <30% 低效关注
-  - 报警趋势：后 1/3 时段 ERR 频率 > 前 1/3 的 1.5 倍 → 预警
+  - 启停次数：优先用运行信号(YL) 0→1 跳变；无运行信号数据时回退为电流幅值反推
   - 冲击趋势：峭度后段较前段 +15% 关注 / +30% 预警（峭度上升 = 冲击成分增加）
   - 冲击形状：|偏度|>1 且峭度>5 → 关注
 
@@ -202,13 +202,35 @@ def analyze_motor(cur, motor: dict):
     if not clean:
         return None
 
-    # ── ③ 启停次数（桶序列状态跳变，无需再扫全表）──
-    starts, prev_run = 0, False
-    for b in sorted(buckets, key=lambda x: x[0]):
-        run = b[7] >= b_lo
-        if run and not prev_run:
-            starts += 1
-        prev_run = run
+    # ── ③ 启停次数 ──
+    # 优先用运行信号（YL，0=停 1=启）数真实的 0→1 跳变；该点位尚未落库时
+    # 回退到原来的电流幅值反推（分钟桶状态跳变），保证报告一直有数。
+    run_short = motor.get("run_short_name") or ""
+    run_t = find_table(cur, run_short) if run_short else None
+    starts = None
+    if run_t:
+        try:
+            # 运行信号按时间排序，相邻两行 0→1 记一次启动；忽略无效采样。
+            row = cur.execute(f"""
+                SELECT COUNT(*) FROM (
+                  SELECT value, LAG(value) OVER (ORDER BY timestamp) AS prev
+                  FROM "{run_t}" WHERE value IN (0, 1)
+                ) WHERE value = 1 AND (prev = 0 OR prev IS NULL)
+            """).fetchone()
+            n = row[0] if row else 0
+            if n and n > 0:
+                starts = int(n)
+                res["start_source"] = "运行信号"
+        except Exception:
+            starts = None
+    if starts is None:
+        starts, prev_run = 0, False
+        for b in sorted(buckets, key=lambda x: x[0]):
+            run = b[7] >= b_lo
+            if run and not prev_run:
+                starts += 1
+            prev_run = run
+        res["start_source"] = "电流反推"
     res["start_count"] = starts
 
     # ── ④ 按日合并矩 → 日均值/SD/偏度/峭度 ──
@@ -338,8 +360,11 @@ def analyze_series(cur, short_name: str) -> dict:
         last_mean = sum(m["mean"] for m in monthly[-k:]) / k
         base_sd = sum(m["sd"] for m in monthly[:k]) / k
         last_sd = sum(m["sd"] for m in monthly[-k:]) / k
+        base_months = "、".join(str(m["month"]) for m in monthly[:k])
+        last_months = "、".join(str(m["month"]) for m in monthly[-k:])
         out.update(
             has_data=True, monthly=monthly, tmin=tmin, tmax=tmax,
+            base_months=base_months, last_months=last_months,
             overall_mean=round(sum(m["mean"] for m in monthly) / len(monthly), 4),
             overall_min=round(min(m["min"] for m in monthly), 4),
             overall_max=round(max(m["max"] for m in monthly), 4),
@@ -387,12 +412,53 @@ def extra_points_trend(cur, motor: dict) -> dict:
     return out
 
 
+# ── 4 档量化分级（正常 / 轻微异常 / 中度异常 / 严重异常）──
+# 严重档 = 原「预警」阈值，安全底线不后移；轻微/中度由原「关注」档中间劈开。
+# 整机评级与理由标签统一走 4 档 4 色：正常→绿，轻微→黄，中度→橙，严重→红。
+GRADE_NAMES = ("正常", "轻微异常", "中度异常", "严重异常")
+LEVEL_RANK = {"正常": 0, "轻微异常": 1, "中度异常": 2, "严重异常": 3}
+_GRADE_ACT = {"正常": "", "轻微异常": "，下期重点看", "中度异常": "，下期重点看", "严重异常": "，建议检查"}
+GRADE_COLORS = {"正常": "#2e7d32", "轻微异常": "#b8860b", "中度异常": "#e65100", "严重异常": "#c62828", "无数据": "#888"}
+GRADE_BG = {"正常": "#eaf3de", "轻微异常": "#faf3d9", "中度异常": "#fdebd8", "严重异常": "#fcebeb", "无数据": "#f1efe8"}
+
+
+def _grade(value, edges, spans):
+    """按 value 落入 [0,e0) / [e0,e1) / [e1,e2) / [e2,∞) 返回 (档名, 区间文本)。
+    edges 为 3 个升序分界点，spans 为 4 个区间文本，与 GRADE_NAMES 一一对应。"""
+    for i, e in enumerate(edges):
+        if value < e:
+            return GRADE_NAMES[i], spans[i]
+    return GRADE_NAMES[3], spans[3]
+
+
+def _raise_level(level, grade):
+    """取更严重档：grade 比 level 严重则返回 grade，否则保持 level。"""
+    return grade if LEVEL_RANK.get(grade, -1) > LEVEL_RANK.get(level, -1) else level
+
+
+def _load_grade(load):
+    """负载率双向 4 档：正常 30~95%；偏轻/偏重各再分 3 档。"""
+    if 30 <= load <= 95:
+        return "正常", "30%~95%"
+    if 25 <= load < 30:
+        return "轻微异常", "25%~30%"
+    if 95 < load <= 100:
+        return "轻微异常", "95%~100%"
+    if 20 <= load < 25:
+        return "中度异常", "20%~25%"
+    if 100 < load <= 110:
+        return "中度异常", "100%~110%"
+    if load < 20:
+        return "严重异常", "＜20%"
+    return "严重异常", "＞110%"
+
+
 def judge_current(r):
-    """电流评级：现有 5 条规则，返回 (等级, 理由列表)。函数体逐字未动。"""
+    """电流评级：漂移/波动/负载率/冲击四条，每条输出 4 档量化结论。"""
     if not r or not r.get("monthly"):
         return "无数据", ["表不存在或无有效数据"]
 
-    reasons, level = [], "健康"
+    reasons, level = [], "正常"
     m = r["monthly"]
     # 基线与现值均取前/后 2 个月的均值（≥4 个月时），避免单月噪声主导
     k = 2 if len(m) >= 4 else 1
@@ -401,49 +467,41 @@ def judge_current(r):
     last_mean = sum(x["run_mean"] for x in m[-k:]) / k
     last_sd = sum(x["run_sd"] for x in m[-k:]) / k
     r["base_mean"], r["last_mean"] = base_mean, last_mean
+    # 统一的对比标注格式：（前段基线 X → 后段 Y），括号里写明各取哪几个月
+    base_months = "、".join(str(x["month"]) for x in m[:k])
+    last_months = "、".join(str(x["month"]) for x in m[-k:])
+    cmp_txt = f"｜ 前段基线 {base_months} → 后段 {last_months}"
+    # 数据不足门禁：只有 1 个有效月时前后段是同一份数据，对比无意义，
+    # 不能报 0.0% 判"稳定"。漂移/波动跳过判级，只给提示。
+    enough = len(m) >= 2
 
     # 1) 电流漂移
     drift = (last_mean - base_mean) / base_mean * 100 if base_mean else 0
-    if abs(drift) >= 5:
-        level, _ = "预警", reasons.append(f"电流比头一个月 {drift:+.2f}%，明显变了，建议检查")
-    elif abs(drift) >= 2:
-        if level == "健康": level = "关注"
-        reasons.append(f"电流比头一个月 {drift:+.2f}%，下期重点看")
+    if not enough:
+        reasons.append(f"电流漂移 仅 {len(m)} 个月有效数据，无法前后段对比（需 ≥2 个月）")
     else:
-        reasons.append(f"电流比头一个月 {drift:+.2f}%，基本没变")
+        grade, span = _grade(abs(drift), (2.0, 3.5, 5.0), ("|Δ|＜2%", "2%~3.5%", "3.5%~5%", "≥5%"))
+        level = _raise_level(level, grade)
+        reasons.append(f"电流漂移 {drift:+.2f}%（{grade}，{span}）{cmp_txt}{_GRADE_ACT[grade]}")
 
     # 2) 波动增长
-    if base_sd:
+    if not enough:
+        reasons.append(f"电流波动 仅 {len(m)} 个月有效数据，无法前后段对比（需 ≥2 个月）")
+    elif base_sd:
         sd_growth = (last_sd - base_sd) / base_sd * 100
-        if sd_growth >= 30:
-            level = "预警"; reasons.append(f"电流波动变大 {sd_growth:+.1f}%，抖得厉害，建议检查")
-        elif sd_growth >= 10:
-            if level == "健康": level = "关注"
-            reasons.append(f"电流波动变大 {sd_growth:+.1f}%，下期重点看")
-        else:
-            reasons.append(f"电流波动变化 {sd_growth:+.1f}%，没变大")
+        grade, span = _grade(sd_growth, (10.0, 20.0, 30.0), ("＜10%", "10%~20%", "20%~30%", "≥30%"))
+        level = _raise_level(level, grade)
+        reasons.append(f"电流波动 {sd_growth:+.1f}%（{grade}，{span}）{cmp_txt}{_GRADE_ACT[grade]}")
 
     # 3) 负载率
     if r.get("steady_mean"):
         load = r["steady_mean"] / r["rated_current"] * 100
         r["load_rate"] = load
-        if load > 95:
-            level = "预警"; reasons.append(f"负载率 {load:.0f}%，超载了")
-        elif load < 30:
-            if level == "健康": level = "关注"
-            reasons.append(f"负载率 {load:.0f}%，长期太轻松")
-        else:
-            reasons.append(f"负载率 {load:.0f}%，不轻不重")
+        grade, span = _load_grade(load)
+        level = _raise_level(level, grade)
+        reasons.append(f"负载率 {load:.0f}%（{grade}，{span}）{_GRADE_ACT[grade]}")
 
-    # 4) 报警趋势
-    rr = r.get("err_recent_ratio")
-    if rr is not None and rr > 0.5:
-        level = "预警"
-        reasons.append(f"故障报警 {r['err_alarm']} 次，其中 {rr*100:.0f}% 集中在最近这一段，越来越频繁")
-    elif r.get("err_alarm"):
-        reasons.append(f"故障报警 {r['err_alarm']} 次，分散在各时段，没变频繁")
-
-    # 5) 冲击特征：峭度（尾部厚重程度）+ 偏度（不对称方向）
+    # 4) 冲击特征：峭度（尾部厚重程度）+ 偏度（不对称方向）
     #    高斯背景 = 3；电流信号本身非高斯，绝对值高不代表故障，
     #    真正的劣化信号是"峭度随时间上升"，所以趋势比绝对值更关键。
     sk, ku = r.get("skewness"), r.get("kurtosis")
@@ -451,17 +509,21 @@ def judge_current(r):
     if kf and kl and kf > 0:
         kd = (kl - kf) / kf * 100
         r["kurt_drift"] = kd
-        if kd >= 30:
-            level = "预警"
-            reasons.append(f"冲击成分 {kf:.1f} → {kl:.1f}，后段升高 {kd:.0f}%，建议检查")
-        elif kd >= 15:
-            if level == "健康": level = "关注"
-            reasons.append(f"冲击成分 {kf:.1f} → {kl:.1f}，后段升高 {kd:.0f}%，下期重点看")
+        # 冲击按日序列前 1/3 vs 后 1/3 比较（不是月份），标出两段的具体日期区间
+        ds = r.get("daily") or []
+        dk = max(1, len(ds) // 3) if ds else 0
+        if dk and len(ds) >= 2:
+            first_span = f"{ds[0]['d']}～{ds[dk-1]['d']}"
+            last_span = f"{ds[-dk]['d']}～{ds[-1]['d']}"
+            kurt_cmp = f"｜ 前段基线 {first_span} → 后段 {last_span}"
         else:
-            reasons.append(f"冲击成分 {kf:.1f} → {kl:.1f}，前后持平")
+            kurt_cmp = ""
+        grade, span = _grade(kd, (15.0, 22.0, 30.0), ("＜15%", "15%~22%", "22%~30%", "≥30%"))
+        level = _raise_level(level, grade)
+        reasons.append(f"冲击成分 {kf:.1f} → {kl:.1f}，增幅 {kd:+.0f}%（{grade}，{span}）{kurt_cmp}{_GRADE_ACT[grade]}")
     # 偏度只在真正异常时才单独提，正常时不必占用读者注意力
     if sk is not None and abs(sk) > 1 and ku is not None and ku > 5:
-        if level == "健康": level = "关注"
+        level = _raise_level(level, "中度异常")
         reasons.append(f"电流分布明显偏一边（偏度 {sk:+.2f}、冲击 {ku:.1f}），建议查机械")
 
     return level, reasons
@@ -470,9 +532,6 @@ def judge_current(r):
 # 兼容旧调用点：judge 现在是 judge_current 的别名。
 # 综合评级统一走 judge_all（build_html 唯一调用点已切换）。
 judge = judge_current
-
-# 等级排序：最差胜出（只升不降）
-LEVEL_RANK = {"健康": 0, "关注": 1, "预警": 2}
 
 
 def judge_series(code, item, thr):
@@ -491,10 +550,11 @@ def judge_series(code, item, thr):
     label = (item or {}).get("label") or code
     unit = thr.get("unit", "")
     bands = thr.get("bands") or {}
+    # 配置里「关注」= 轻微异常起点，「预警」= 严重异常起点；中间档取二者中点。
     lo, hi = bands.get("关注"), bands.get("预警")
     if lo is None or hi is None:
         return None
-    level, reasons = "健康", []
+    level, reasons = "正常", []
 
     if thr.get("mode", "absolute") == "relative":
         # 相对漂移（搅拌转速）：与自身基线比，取后段月均漂移绝对值
@@ -502,28 +562,28 @@ def judge_series(code, item, thr):
         if d is None:
             return None
         ad = abs(d)
-        if ad >= hi:
-            level = "预警"
-            reasons.append(f"[{label}] 比自身基线 {d:+.1f}%，明显偏离，建议检查")
-        elif ad >= lo:
-            level = "关注"
-            reasons.append(f"[{label}] 比自身基线 {d:+.1f}%，下期重点看")
-        else:
-            reasons.append(f"[{label}] 比自身基线 {d:+.1f}%，基本稳定")
+        bm, lm = s.get("base_months") or "", s.get("last_months") or ""
+        cmp_txt = f"｜ 前段基线 {bm} → 后段 {lm}" if bm and lm else ""
+        # 有效月份 < 2 时前后段是同一份数据，0% 是假象，不能判"稳定"
+        n_month = len(s.get("monthly") or [])
+        if n_month < 2:
+            reasons.append(f"[{label}] 仅 {n_month} 个月有效数据，无法前后段对比（需 ≥2 个月）")
+            return "无数据", reasons
+        mid = (lo + hi) / 2
+        grade, span = _grade(ad, (lo, mid, hi), (f"＜{lo:g}%", f"{lo:g}%~{mid:g}%", f"{mid:g}%~{hi:g}%", f"≥{hi:g}%"))
+        level = _raise_level(level, grade)
+        reasons.append(f"[{label}] 漂移 {d:+.1f}%（{grade}，{span}）{cmp_txt}{_GRADE_ACT[grade]}")
     else:
         # 绝对阈值（振动/温度/频率）：|现值 - 基准| 与分界比较
         v = s.get("last_mean")
         if v is None:
             return None
-        dev = abs(v - (thr.get("baseline") or 0.0))
-        if dev >= hi:
-            level = "预警"
-            reasons.append(f"[{label}] 现值 {v:g}{unit}，偏离基准 {dev:g}{unit}，超预警线")
-        elif dev >= lo:
-            level = "关注"
-            reasons.append(f"[{label}] 现值 {v:g}{unit}，偏离基准 {dev:g}{unit}，需关注")
-        else:
-            reasons.append(f"[{label}] 现值 {v:g}{unit}，正常")
+        base = thr.get("baseline") or 0.0
+        dev = abs(v - base)
+        mid = (lo + hi) / 2
+        grade, span = _grade(dev, (lo, mid, hi), (f"＜{lo:g}{unit}", f"{lo:g}~{mid:g}{unit}", f"{mid:g}~{hi:g}{unit}", f"≥{hi:g}{unit}"))
+        level = _raise_level(level, grade)
+        reasons.append(f"[{label}] 现值 {v:g}{unit}，偏离基准 {dev:g}{unit}（{grade}，{span}）{_GRADE_ACT[grade]}")
     return level, reasons
 
 
@@ -559,23 +619,31 @@ def judge_all(r, thresholds=None):
     return level, reasons
 
 
+def _color_reason(text):
+    """给理由里的档位标签上色（正常/轻微异常/中度异常/严重异常）。"""
+    for g in GRADE_NAMES:
+        text = text.replace(f"（{g}，", f"（<span style='color:{GRADE_COLORS[g]};font-weight:500;'>{g}</span>，")
+    return text
+
+
 def build_html(results, elapsed):
     ts = datetime.now()
     rows_html, charts = [], []
-    healthy = attention = warning = nodata = 0
+    normal = mild = moderate = severe = nodata = 0
 
     for r in results:
         if not r:
             continue
         level, reasons = judge_all(r, THRESHOLDS)
         r["level"] = level
-        if level == "健康": healthy += 1
-        elif level == "关注": attention += 1
-        elif level == "预警": warning += 1
+        if level == "正常": normal += 1
+        elif level == "轻微异常": mild += 1
+        elif level == "中度异常": moderate += 1
+        elif level == "严重异常": severe += 1
         else: nodata += 1
 
-        color = {"健康": "#2e7d32", "关注": "#b26a00", "预警": "#c62828"}.get(level, "#888")
-        bg = {"健康": "#eaf3de", "关注": "#faeeda", "预警": "#fcebeb"}.get(level, "#f1efe8")
+        color = GRADE_COLORS.get(level, "#888")
+        bg = GRADE_BG.get(level, "#f1efe8")
 
         m = r["monthly"]
         mean_now = m[-1]["run_mean"] if m else 0
@@ -589,7 +657,7 @@ def build_html(results, elapsed):
 
         # 逐测点评级小字（来自 judge_all 的 point_judgements）
         def _lv_color(lv):
-            return {"健康": "#2e7d32", "关注": "#b26a00", "预警": "#c62828"}.get(lv, "#999")
+            return GRADE_COLORS.get(lv, "#999")
         pj = r.get("point_judgements") or {}
         pj_bits = []
         for code in POINT_ORDER:
@@ -609,14 +677,13 @@ def build_html(results, elapsed):
   <td>{mean_now:.3f}</td>
   <td>{f'{load:.0f}%' if load else '—'}</td>
   <td>{sd_now:.3f}</td>
-  <td>{r.get('start_count') if r.get('start_count') is not None else '—'}</td>
-  <td>{r.get('err_alarm', 0)}</td>
+  <td title="来源：{r.get('start_source', '电流反推')}">{r.get('start_count') if r.get('start_count') is not None else '—'}</td>
   <td>{f"{r['kurtosis']:.1f}" if r.get('kurtosis') is not None else '—'}</td>
   <td style="font-size:11px;color:#666;">{span}</td>
 </tr>""")
 
         # 每台电机的理由 + 迷你趋势数据
-        reason_html = "".join(f"<li style='margin:2px 0;'>{x}</li>" for x in reasons)
+        reason_html = "".join(f"<li style='margin:2px 0;'>{_color_reason(x)}</li>" for x in reasons)
         daily = r.get("daily", [])
 
         # 铭牌展示行（电流/电机额定转速/同步转速/频率），只做展示，不参与评级；
@@ -646,7 +713,7 @@ def build_html(results, elapsed):
                 vals = ("—", "0")
             pv = pj.get(code) or {}
             pj_lv = pv.get("level", "无数据")
-            pj_txt = "；".join(pv.get("reasons") or []) or "—"
+            pj_txt = "；".join(_color_reason(x) for x in (pv.get("reasons") or [])) or "—"
             status = e.get("data_status", "无数据")
             extra_rows.append(
                 f"<tr><td>{e['label']}</td><td style='font-size:11px;color:#666;'>{e['node']}</td>"
@@ -740,15 +807,16 @@ td{{padding:8px;border:0.5px solid #eee;}}
 <div class="sub">生成时间 {ts:%Y-%m-%d %H:%M:%S} ｜ 共 {total} 台 ｜ 数据取数据库里的全部历史记录 ｜ 电机与测点来自 config/电机测点表.xlsx（经导入脚本生成 config/motors.json）<br>评级方式：电流按现有规则 + 其它测点按行业经验阈值，取最差档；非电流阈值为<b>经验值待现场校准</b></div>
 
 <div class="card kv">
-  <span>健康 <b style="color:#2e7d32;">{healthy}</b> 台</span>
-  <span>关注 <b style="color:#b26a00;">{attention}</b> 台</span>
-  <span>预警 <b style="color:#c62828;">{warning}</b> 台</span>
+  <span>正常 <b style="color:#2e7d32;">{normal}</b> 台</span>
+  <span>轻微异常 <b style="color:#b8860b;">{mild}</b> 台</span>
+  <span>中度异常 <b style="color:#e65100;">{moderate}</b> 台</span>
+  <span>严重异常 <b style="color:#c62828;">{severe}</b> 台</span>
   <span>无数据 {nodata} 台</span>
 </div>
 
 <h2>总览</h2>
 <table>
-<tr><th>电机</th><th>评级</th><th>已配置测点</th><th>各测点评级</th><th>稳态电流 (A)</th><th>负载率</th><th>波动幅度 (A)</th><th>启停 (次)</th><th>故障报警 (次)</th><th>冲击成分</th><th>数据跨度</th></tr>
+<tr><th>电机</th><th>评级</th><th>已配置测点</th><th>各测点评级</th><th>稳态电流 (A)</th><th>负载率</th><th>波动幅度 (A)</th><th>启停 (次)</th><th>冲击成分</th><th>数据跨度</th></tr>
 {''.join(rows_html)}
 </table>
 
@@ -759,30 +827,28 @@ td{{padding:8px;border:0.5px solid #eee;}}
 <h2>怎么看这份报告</h2>
 <div class="card">
   <ul style="font-size:13px;line-height:1.9;margin:0;padding-left:20px;">
-    <li><b style="color:#2e7d32;">健康</b>：各项指标都在正常范围，按现有节奏继续运行</li>
-    <li><b style="color:#b26a00;">关注</b>：某项指标开始偏离，暂不影响运行，下期重点看它</li>
-    <li><b style="color:#c62828;">预警</b>：某项指标明显恶化，建议安排检查</li>
+    <li><b style="color:#2e7d32;">正常</b>：各项指标都在正常范围，按现有节奏继续运行</li>
+    <li><b style="color:#b8860b;">轻微异常</b>：某项指标轻度偏离，暂不影响运行，下期重点看它</li>
+    <li><b style="color:#e65100;">中度异常</b>：偏离较明显，需加强关注、缩短观察周期</li>
+    <li><b style="color:#c62828;">严重异常</b>：指标明显恶化，建议安排检查</li>
   </ul>
 </div>
 
 <table style="margin-top:12px;">
-<tr><th>看什么</th><th>正常</th><th>关注</th><th>预警</th></tr>
-<tr><td>电流是不是慢慢变了</td><td>和头一个月比，差不到 2%</td><td>差 2%~5%</td><td>差超过 5%</td></tr>
-<tr><td>电流波动是不是变大了</td><td>波动幅度变化不到 10%</td><td>变大 10%~30%</td><td>变大超过 30%</td></tr>
-<tr><td>干活重不重<br><span style="color:#888;font-size:11px;">负载率 = 稳态电流 / 该电机额定电流，额定电流来自电机的铭牌配置</span></td>
-    <td>负载率 30%~95%</td><td>低于 30%，长期太轻松</td><td>高于 95%，超载</td></tr>
-<tr><td>故障报警有没有变频繁</td><td>零星偶发、分散在各时段</td><td>—</td><td>报警集中到最近这一段</td></tr>
-<tr><td>电流里的冲击是不是变多了<br><span style="color:#888;font-size:11px;">峭度：数值越高说明尖峰冲击越多</span></td>
-    <td>前后段基本持平</td><td>后段比前段高 15% 以上</td><td>后段比前段高 30% 以上</td></tr>
+<tr><th>看什么</th><th>正常</th><th>轻微异常</th><th>中度异常</th><th>严重异常</th></tr>
+<tr><td>电流漂移 |Δ|<br><span style="color:#888;font-size:11px;">前段/后段各取哪几个月见理由括号</span></td><td>＜2%</td><td>2%~3.5%</td><td>3.5%~5%</td><td>≥5%</td></tr>
+<tr><td>电流波动增幅<br><span style="color:#888;font-size:11px;">对比月份同电流漂移</span></td><td>＜10%</td><td>10%~20%</td><td>20%~30%</td><td>≥30%</td></tr>
+<tr><td>负载率<br><span style="color:#888;font-size:11px;">负载率 = 稳态电流 / 铭牌额定电流</span></td><td>30%~95%</td><td>25%~30% 或 95%~100%</td><td>20%~25% 或 100%~110%</td><td>＜20% 或 ＞110%</td></tr>
+<tr><td>冲击成分增幅（峭度）<br><span style="color:#888;font-size:11px;">前段/后段 = 按日期前 1/3 与后 1/3</span></td><td>＜15%</td><td>15%~22%</td><td>22%~30%</td><td>≥30%</td></tr>
 </table>
 
 <div class="sub" style="margin-top:10px;font-size:11px;">以下非电流测点为<b>行业经验默认值，经验值待现场校准</b>；数据到位后可在 config/health_thresholds.json 按现场量纲调整。无数据的测点自动跳过，不影响整台评级。</div>
 <table style="margin-top:4px;">
-<tr><th>测点</th><th>正常</th><th>关注</th><th>预警</th></tr>
-<tr><td>振动 (mm/s RMS，ISO 10816-3)</td><td>&lt; 2.8</td><td>2.8 ~ 7.1</td><td>≥ 7.1</td></tr>
-<tr><td>轴承温度 (℃)</td><td>&lt; 80</td><td>80 ~ 95</td><td>≥ 95</td></tr>
-<tr><td>频率 (Hz，基准 50)</td><td>偏差 &lt; 0.2</td><td>偏差 0.2 ~ 0.5</td><td>偏差 ≥ 0.5</td></tr>
-<tr><td>搅拌转速 (%，对自身基线漂移)</td><td>&lt; 5%</td><td>5% ~ 10%</td><td>≥ 10%</td></tr>
+<tr><th>测点</th><th>正常</th><th>轻微异常</th><th>中度异常</th><th>严重异常</th></tr>
+<tr><td>振动 (mm/s RMS，ISO 10816-3)</td><td>＜2.8</td><td>2.8~4.95</td><td>4.95~7.1</td><td>≥7.1</td></tr>
+<tr><td>轴承温度 (℃)</td><td>＜80</td><td>80~87.5</td><td>87.5~95</td><td>≥95</td></tr>
+<tr><td>频率 (Hz，基准 50)</td><td>偏差＜0.2</td><td>0.2~0.35</td><td>0.35~0.5</td><td>≥0.5</td></tr>
+<tr><td>搅拌转速 (%，对自身基线漂移)</td><td>＜5%</td><td>5%~7.5%</td><td>7.5%~10%</td><td>≥10%</td></tr>
 </table>
 
 <div class="sub" style="margin-top:14px;">

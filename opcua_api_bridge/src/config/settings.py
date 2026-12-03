@@ -93,9 +93,12 @@ class Settings(BaseSettings):
     RATE_LIMIT_ENABLED: bool = True
     RATE_LIMIT_PER_MINUTE: int = 60
     
-    # 历史数据配置
-    HISTORY_MAX_POINTS: int = 10000
-    HISTORY_CHUNK_SIZE: int = 1000
+    # 历史查询护栏（P1-1 配套，2026-12-03）：
+    # 上限依据「浏览器接得住」而非「SQLite 查得动」——JSON 每点约 55 字节，
+    # 100 万点 ≈ 55MB 响应，parse 1~2 秒；调参改 .env，重启服务生效。
+    # interval=0（原始查询）按 span/10 秒/条 估算行数，复用 QUERY_MAX_TOTAL_POINTS。
+    QUERY_MAX_BUCKETS_PER_SERIES: int = Field(default=300_000, description="单序列桶数上限（放行 30天×10秒=25.9万 的最大合理组合）")
+    QUERY_MAX_TOTAL_POINTS: int = Field(default=1_000_000, description="单次查询总点数/行数上限（采样=桶数×点位数；原始查询=精确 COUNT 实际行数）")
     
     # Grafana 配置（docker-compose 用）
     GRAFANA_PASSWORD: str = "admin"

@@ -523,3 +523,17 @@ TIT 温度 / FIT 流量 / PIT 压力 / IIAS 电流 / LIT 液位 / AIT 分析仪 
 项目根 `同步电机测点表.bat`（菜单 1预览/2正式/0退出）+ `scripts/import_motor_table.py`。**表格即真相源**：`motors.json` 由表格重建、覆盖前自动备份 `config/history/`；周报只读 motors.json，**改表后必须跑一次导入才生效**。用户定调「点位清单我自己加，你只提醒」→ `sync_points()` 换成只读 `check_new_points()`（`--check-points`），发现未登记位号只打印 `[HAS_NEW_POINTS]` 标记，bat 据此弹提醒；**脚本绝不写点位清单**（hash 前后一致验证）。当前 20 个电机位号已全在「磺化」sheet。
 
 bat 踩坑速记：含中文/反斜杠的 bat 一律 Write UTF-8 → `iconv -f UTF-8 -t GBK | sed 's/$/\r/'` 落盘（**禁 printf 直写**，路径被转义成 `C://`）；`call :RUN` 必须带完整脚本路径；子程序内别提前 `del` 日志（后续 `findstr` 标记检不到）；测 findstr 逻辑写独立 GBK bat 在 cmd 跑（Git Bash 塞引号参数假阴性）；COM 建 .lnk 被安全策略拦且用户不要桌面文件，只留项目根 bat。
+
+## 18. P1-1 导出/查询性能治理（2026-12-03 落地，待用户验收）
+
+**导出**：看板「📥 导出 Excel」改为**前端本地生成**（`_downloadXlsMulti` SpreadsheetML + `_bucketGridNum` 桶对齐，单位走 UNIT_MAP），数据源=画面查询结果 `lastQueryData`（所见即所得）。`/api/v1/history/export` 旧端点仍在但零调用，观察期后删（-120 行）。画图与导出解耦：`_decimateForDraw` 抽稀 ≤5万/条数画图防主线程冻结，导出用全量。
+
+**护栏**：`_guard_window_points` 三道闸（interval=0 窗口≤24h / 单序列≤30万桶 / 总点数≤100万），参数 `QUERY_MAX_*` 三项在 .env 可调，`/api/v1/config/nodes` 下发 limits，前端 updateEstimate 联动标红。上限依据「浏览器接得住」（JSON ~55B/点）而非「SQLite 查得动」。
+
+**查询提速四刀**：`HistoryDB.read_history_many` 并行（线程池+独立只读连接+gather，先统一 flush）、删 `_sample_data` 冗余二次采样、GZipMiddleware、前端画图降采样。
+
+**护栏最终定版（2026-12-03 下午，用户拍板）**：两个入口（主面板采样/实时卡片原始）**一律按真实数据量检测**，删光理论估算——`HistoryDB.count_rows_many()` 并行计数（interval>0 用 `COUNT(DISTINCT bucket)` 与查询同口径，interval<=0 用 `COUNT(*)`，8线程 0.6s），单点>30万或总量>100万 **400 硬拒绝**。起因：酸化19点查询4分30秒，实测服务端仅6秒（大头在浏览器51.9MB JSON），且采样查询护栏一直用 `span/interval` 理论估算（连续3次失真）。超限查询实测 108ms 秒拒。前端 updateEstimate 只作"理论量级"提示，不断言会被拒。
+
+**踩坑硬教训**：① 改完服务端代码必须 `nssm restart OPCUABridge`（进程 12/2 启动 / 代码 12/3 修改的错位导致误判优化无效；排障先对比进程启动时间 vs 代码 mtime）；② 时间入参格式约定要统一——`_bucketGridNum` 曾对已补秒的 ISO 再拼 ':00' → NaN → 导出空表（已修：直接 `new Date(startStr)`）；`_faultBucketGrid` 传的是未补秒格式，改动时留意两条链路格式不同；③ nssm restart 后 /health 503 属正常（OPC 重连中），用 /metrics 探活；④ **看到单测 FAIL 先核对测试期望**，本次4个 FAIL 全是期望值算错（真实 COUNT 比理论估算准），代码没错别乱改；⑤ 排障先实测分段耗时再下结论——我曾臆测"护栏串行COUNT是4分30秒瓶颈"，实测0.14s 直接推翻。
+
+**工作方式（用户明确要求）**：不要再指挥用户干活（强刷/重启/你测一下），浏览器扩展已装，验证全部自己操作。自检页 fetch 真实 API 后把结果写 `document.title` 读取（后台窗口截图无渲染帧）；测试令牌用 `create_access_token({'sub':'admin'})` 签发（users.db 实名 admin/ope1/ope2，selftest 会被 401）；令牌/自检页用完即删。

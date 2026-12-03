@@ -22,10 +22,6 @@ data/
 #       → 近 1GB 日志一直被跟踪推送，直到 2026-10-16 才发现
 #    ② 下面的 logs/ 不含斜杠 → 任意层级都生效，这个是有效的
 logs/
-opcua_api_bridge/reporter/logs/
-opcua_api_bridge/reporter/*.log
-opcua_api_bridge/reporter/*.log.*
-opcua_api_bridge/reporter/*.xlsx
 opcua_api_bridge/reporter/output/
 
 # ===== IDE =====
@@ -41,10 +37,6 @@ opcua_api_bridge/reporter/output/
 # ===== 报告文件（不推送 Git）=====
 opcua_api_bridge/reports/
 
-# ===== 报表运行产物（不推送 Git）=====
-# 分钟报表本体、meta 指纹、归档/损坏备份、月报表均由程序实时生成
-opcua_api_bridge/reporter/output/
-
 # ===== 子目录下的 .workbuddy =====
 # 记忆文件需要随代码一起推送（保留版本历史），临时文件不推送
 opcua_api_bridge/.workbuddy/*
@@ -55,6 +47,9 @@ output/
 *predictive_report*.html
 *weekly*.xlsx
 *weekly*.html
+
+# ===== 本地统一备份（2026-12-03 起所有备份只放 _backups/，不推送 Git）=====
+_backups/
 
 # ===== 改代码前的本地备份（不推送 Git）=====
 # 目录形式 .bak/ 与带时间戳的文件形式 client.py.bak_YYYYMMDD_HHMMSS 都要排除
@@ -77,9 +72,11 @@ opcua_api_bridge/config/history/frozen_*/
 
 # ===== 点位同步的临时上传与运行期产物（不推送 Git）=====
 opcua_api_bridge/config/history/sync_*/
+opcua_api_bridge/config/history/rules_*/
 opcua_api_bridge/config/history/位点清单.*.xlsx
 opcua_api_bridge/config/history/点位清单.*.xlsx
 opcua_api_bridge/config/history/*.html
 opcua_api_bridge/config/history/*.bat
 opcua_api_bridge/config/tmp_uploads/
 opcua_api_bridge/config/sync_audit.log
+opcua_api_bridge/config/motor_sync_audit.log

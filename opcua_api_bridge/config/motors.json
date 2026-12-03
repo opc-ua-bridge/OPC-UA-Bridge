@@ -44,6 +44,11 @@
       "code": "temperature",
       "unit": "℃",
       "label": "温度"
+    },
+    "运行信号": {
+      "code": "run",
+      "unit": "",
+      "label": "运行信号"
     }
   },
   "motors": [
@@ -59,12 +64,19 @@
       "short_name": "IIAS_05A102.PV",
       "err_short_name": "IIAS_05A102.ERR",
       "speed_short_name": "ZZT_05A102Z01.VALUE",
+      "run_short_name": "YL_05A102.PV",
       "points": {
         "speed": {
           "label": "搅拌转速",
           "node_id": "ns=1;s=ZZT_05A102Z01.VALUE",
           "short_name": "ZZT_05A102Z01.VALUE",
           "unit": "r/min"
+        },
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_05A102.PV",
+          "short_name": "YL_05A102.PV",
+          "unit": ""
         },
         "current": {
           "label": "电流",
@@ -87,12 +99,19 @@
       "short_name": "IIAS_05A103.PV",
       "err_short_name": "IIAS_05A103.ERR",
       "speed_short_name": "ZZT_05A103Z01.VALUE",
+      "run_short_name": "YL_05A103.PV",
       "points": {
         "speed": {
           "label": "搅拌转速",
           "node_id": "ns=1;s=ZZT_05A103Z01.VALUE",
           "short_name": "ZZT_05A103Z01.VALUE",
           "unit": "r/min"
+        },
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_05A103.PV",
+          "short_name": "YL_05A103.PV",
+          "unit": ""
         },
         "current": {
           "label": "电流",
@@ -115,12 +134,19 @@
       "short_name": "IIAS_05A104.PV",
       "err_short_name": "IIAS_05A104.ERR",
       "speed_short_name": "ZZT_05A104Z01.VALUE",
+      "run_short_name": "YL_05A104.PV",
       "points": {
         "speed": {
           "label": "搅拌转速",
           "node_id": "ns=1;s=ZZT_05A104Z01.VALUE",
           "short_name": "ZZT_05A104Z01.VALUE",
           "unit": "r/min"
+        },
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_05A104.PV",
+          "short_name": "YL_05A104.PV",
+          "unit": ""
         },
         "current": {
           "label": "电流",
@@ -143,12 +169,19 @@
       "short_name": "IIAS_05A105.PV",
       "err_short_name": "IIAS_05A105.ERR",
       "speed_short_name": "ZZT_05A105Z01.VALUE",
+      "run_short_name": "YL_05A105.PV",
       "points": {
         "speed": {
           "label": "搅拌转速",
           "node_id": "ns=1;s=ZZT_05A105Z01.VALUE",
           "short_name": "ZZT_05A105Z01.VALUE",
           "unit": "r/min"
+        },
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_05A105.PV",
+          "short_name": "YL_05A105.PV",
+          "unit": ""
         },
         "current": {
           "label": "电流",
@@ -171,12 +204,19 @@
       "short_name": "IIAS_05A106.PV",
       "err_short_name": "IIAS_05A106.ERR",
       "speed_short_name": "ZZT_05A106Z01.VALUE",
+      "run_short_name": "YL_05A106.PV",
       "points": {
         "speed": {
           "label": "搅拌转速",
           "node_id": "ns=1;s=ZZT_05A106Z01.VALUE",
           "short_name": "ZZT_05A106Z01.VALUE",
           "unit": "r/min"
+        },
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_05A106.PV",
+          "short_name": "YL_05A106.PV",
+          "unit": ""
         },
         "current": {
           "label": "电流",
@@ -199,12 +239,19 @@
       "short_name": "IIAS_05A107.PV",
       "err_short_name": "IIAS_05A107.ERR",
       "speed_short_name": "ZZT_05A107Z01.VALUE",
+      "run_short_name": "YL_05A107.PV",
       "points": {
         "speed": {
           "label": "搅拌转速",
           "node_id": "ns=1;s=ZZT_05A107Z01.VALUE",
           "short_name": "ZZT_05A107Z01.VALUE",
           "unit": "r/min"
+        },
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_05A107.PV",
+          "short_name": "YL_05A107.PV",
+          "unit": ""
         },
         "current": {
           "label": "电流",
@@ -227,12 +274,19 @@
       "short_name": "IIAS_05A108.PV",
       "err_short_name": "IIAS_05A108.ERR",
       "speed_short_name": "ZZT_05A108Z01.VALUE",
+      "run_short_name": "YL_05A108.PV",
       "points": {
         "speed": {
           "label": "搅拌转速",
           "node_id": "ns=1;s=ZZT_05A108Z01.VALUE",
           "short_name": "ZZT_05A108Z01.VALUE",
           "unit": "r/min"
+        },
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_05A108.PV",
+          "short_name": "YL_05A108.PV",
+          "unit": ""
         },
         "current": {
           "label": "电流",
@@ -255,12 +309,19 @@
       "short_name": "IIAS_05A109.PV",
       "err_short_name": "IIAS_05A109.ERR",
       "speed_short_name": "ZZT_05A109Z01.VALUE",
+      "run_short_name": "YL_05A109.PV",
       "points": {
         "speed": {
           "label": "搅拌转速",
           "node_id": "ns=1;s=ZZT_05A109Z01.VALUE",
           "short_name": "ZZT_05A109Z01.VALUE",
           "unit": "r/min"
+        },
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_05A109.PV",
+          "short_name": "YL_05A109.PV",
+          "unit": ""
         },
         "current": {
           "label": "电流",
@@ -283,12 +344,19 @@
       "short_name": "IIAS_05A110.PV",
       "err_short_name": "IIAS_05A110.ERR",
       "speed_short_name": "ZZT_05A110Z01.VALUE",
+      "run_short_name": "YL_05A110.PV",
       "points": {
         "speed": {
           "label": "搅拌转速",
           "node_id": "ns=1;s=ZZT_05A110Z01.VALUE",
           "short_name": "ZZT_05A110Z01.VALUE",
           "unit": "r/min"
+        },
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_05A110.PV",
+          "short_name": "YL_05A110.PV",
+          "unit": ""
         },
         "current": {
           "label": "电流",
@@ -311,12 +379,19 @@
       "short_name": "IIAS_05A111.PV",
       "err_short_name": "IIAS_05A111.ERR",
       "speed_short_name": "ZZT_05A111Z01.VALUE",
+      "run_short_name": "YL_05A111.PV",
       "points": {
         "speed": {
           "label": "搅拌转速",
           "node_id": "ns=1;s=ZZT_05A111Z01.VALUE",
           "short_name": "ZZT_05A111Z01.VALUE",
           "unit": "r/min"
+        },
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_05A111.PV",
+          "short_name": "YL_05A111.PV",
+          "unit": ""
         },
         "current": {
           "label": "电流",

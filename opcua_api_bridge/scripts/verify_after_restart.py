@@ -12,12 +12,18 @@ import sqlite3
 HERE = os.path.dirname(os.path.abspath(__file__))
 BRIDGE = os.path.dirname(HERE)
 sys.path.insert(0, BRIDGE)
-sys.path.insert(0, os.path.join(BRIDGE, 'reporter'))
+sys.path.insert(0, os.path.join(BRIDGE, 'config'))
 
-from reporter.config import REPORT_CONFIG
-from reporter.monthly_report import safe_table_name
 
-NODES = REPORT_CONFIG['fixed_nodes']
+def safe_table_name(node_id: str) -> str:
+    """与 src/storage 的 _safe_table_name 保持一致（报表模块已停用，此处自包含）。"""
+    safe = node_id.replace("=", "_eq_").replace(";", "_sc_").replace(".", "_dot_")
+    return f"h_{safe}"
+
+
+import nodes as _nodes
+
+NODES = list(_nodes.active_nodes())
 SHORT = [x.split(';s=')[-1] for x in NODES]
 
 ok = True
@@ -80,30 +86,6 @@ if missing:
     print('  缺数据(前10): %s' % ', '.join(missing[:10]))
     if len(missing) > 10:
         print('             ...共 %d 个' % len(missing))
-
-# 4) 分钟报表列数
-print()
-print('【4】分钟报表列数')
-try:
-    import openpyxl
-    import glob
-    files = sorted(glob.glob(os.path.join(BRIDGE, 'reporter', 'output', 'opcua_report_*.xlsx')))
-    if files:
-        ws = openpyxl.load_workbook(files[-1], read_only=True).active
-        hdr = next(ws.iter_rows(min_row=1, max_row=1, values_only=True))
-        ncol = len([h for h in hdr if h])
-        print('  文件: %s' % os.path.basename(files[-1]))
-        print('  列数: %d（1 时间列 + %d 节点列）' % (ncol, ncol - 1))
-        if ncol - 1 != len(NODES):
-            print('  [警告] 报表列数与配置不一致 → 调度器可能未重启')
-            print('          期望 %d，实际 %d' % (len(NODES), ncol - 1))
-            ok = False
-        else:
-            print('  与配置一致 ✓')
-    else:
-        print('  未找到报表文件')
-except Exception as e:
-    print('  读取失败: %s' % e)
 
 print()
 print('=' * 58)

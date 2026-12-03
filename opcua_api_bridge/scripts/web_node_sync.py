@@ -24,6 +24,7 @@ from importlib.machinery import SourceFileLoader
 import json
 import os
 import py_compile
+import re
 import shutil
 import sys
 import threading
@@ -515,3 +516,102 @@ def rollback(username: str, backup_name: Optional[str] = None) -> Dict[str, Any]
         return {"ok": True, "backup": d.name, "reload_required": True}
     finally:
         _APPLY_LOCK.release()
+
+
+def register_kinds(kind_labels: Dict[str, str], username: str) -> Dict[str, Any]:
+    """登记新仪表前缀的中文名，写回 naming_rules.json 并即时刷新进程内规则缓存。
+
+    前端同步预览发现未登记前缀（如 YL）时弹框让用户填中文名，确认后调本函数。
+    写入后必须刷新 S.RULES：write_nodes() 默认用它生成 nodes.py 的 KIND_LABELS，
+    不刷新则本次 apply 生成的看板仍显示代码前缀。
+    """
+    if not isinstance(kind_labels, dict) or not kind_labels:
+        raise SyncError(400, "没有需要登记的仪表类型")
+    # 校验：前缀只允许字母数字下划线，中文名去空白后非空
+    clean: Dict[str, str] = {}
+    for code, label in kind_labels.items():
+        c = str(code).strip()
+        lab = str(label or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_]+", c):
+            raise SyncError(400, "仪表前缀不合法：%r" % code)
+        if not lab:
+            raise SyncError(400, "仪表前缀「%s」的中文名不能为空" % c)
+        if len(lab) > 24:
+            raise SyncError(400, "仪表前缀「%s」的中文名过长（≤24 字）" % c)
+        clean[c] = lab
+
+    with _APPLY_LOCK:
+        try:
+            with open(RULES_PATH, encoding="utf-8") as f:
+                rules = json.load(f)
+        except (OSError, ValueError) as e:
+            raise SyncError(500, "读取 naming_rules.json 失败：%s" % e)
+        types = rules.setdefault("instrument_types", {})
+        # 反查：前缀 -> 现有中文标签（一个标签可含多个前缀）
+        prefix_owner: Dict[str, str] = {}
+        for label, codes in types.items():
+            if label.startswith("_") or not isinstance(codes, list):
+                continue
+            for code in codes:
+                prefix_owner[str(code).upper()] = label
+
+        added, updated = [], []
+        for code, label in clean.items():
+            key = code.upper()
+            owner = prefix_owner.get(key)
+            if owner is None:
+                # 新前缀：挂到用户填的中文标签下
+                bucket = types.setdefault(label, [])
+                if key not in {str(x).upper() for x in bucket}:
+                    bucket.append(key)
+                added.append(code)
+            elif owner == label:
+                continue  # 已登记且名字一致，幂等
+            else:
+                # 前缀已登记但用户改了叫法：从旧标签移除，挂到新标签
+                old = types.get(owner, [])
+                types[owner] = [x for x in old if str(x).upper() != key]
+                if not types[owner]:
+                    del types[owner]
+                bucket = types.setdefault(label, [])
+                if key not in {str(x).upper() for x in bucket}:
+                    bucket.append(key)
+                updated.append({"code": code, "from": owner, "to": label})
+
+        # 备份后原子写
+        backup_dir = _make_rule_backup(username)
+        tmp = str(RULES_PATH) + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(rules, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, str(RULES_PATH))
+        except OSError as e:
+            raise SyncError(500, "写入 naming_rules.json 失败：%s" % e)
+
+        # 关键：刷新模块级规则缓存，本次 apply 的 write_nodes() 才能用上新标签
+        S.RULES = S.load_rules()
+        _audit("register_kinds", username, added=added, updated=updated,
+               backup=backup_dir.name if backup_dir else "")
+
+    return {"ok": True, "added": added, "updated": updated,
+            "instrument_types": {k: v for k, v in rules["instrument_types"].items()
+                                 if not k.startswith("_") and isinstance(v, list)},
+            "backup": backup_dir.name if backup_dir else ""}
+
+
+def _make_rule_backup(username: str) -> Optional[Path]:
+    """登记仪表类型前的单文件备份，便于回滚命名规则。"""
+    ts = time.strftime("%Y%m%d_%H%M%S")
+    d = HISTORY_DIR / ("rules_%s_%s" % (ts, uuid.uuid4().hex[:6]))
+    try:
+        d.mkdir(parents=True, exist_ok=False)
+        if RULES_PATH.exists():
+            shutil.copy2(str(RULES_PATH), str(d / "naming_rules.json"))
+        (d / "manifest.json").write_text(
+            json.dumps({"kind": "rules", "ts": ts, "user": username},
+                       ensure_ascii=False, indent=2), encoding="utf-8")
+        return d
+    except OSError:
+        return None

@@ -202,9 +202,12 @@ def current_subscribed():
         if os.path.exists(BASELINE_OUT):
             with open(BASELINE_OUT, encoding='utf-8') as f:
                 return set(x.strip() for x in f if x.strip())
-        # 无基线文件（首次运行）→ 回退读 config
-        from reporter.config import REPORT_CONFIG
-        return set(x.split(';s=')[-1] for x in REPORT_CONFIG['fixed_nodes'])
+        # 无基线文件（首次运行）→ 回退读当前 nodes.py 的活跃节点
+        _cfg = os.path.join(BRIDGE, 'config')
+        if _cfg not in sys.path:
+            sys.path.insert(0, _cfg)
+        import nodes
+        return set(x.split(';s=')[-1] for x in nodes.active_nodes())
     except Exception as e:
         print('[WARN] 无法读取生产基线（%s），按空集处理' % e)
         return set()

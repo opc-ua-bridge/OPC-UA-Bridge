@@ -1,10 +1,9 @@
 <#
 .SYNOPSIS
-Idempotently register or update the two NSSM services for OPC-UA-Bridge.
+Idempotently register or update the NSSM service for OPC-UA-Bridge.
 
 .DESCRIPTION
 - OPCUABridge   : uvicorn src.api.main_v1_8:app, bound to 0.0.0.0:8000 (LAN accessible)
-- OPCUAScheduler: reporter/scheduler_v3.py
 - Existing services are updated in place. Nothing is deleted or recreated.
 - If a service is not managed by NSSM, the script stops with an error.
 - AppParameters are written directly to the registry instead of using quoted
@@ -104,7 +103,6 @@ Assert-Administrator
 Assert-File $PythonExe 'Python executable'
 Assert-File $NssmExe 'NSSM executable'
 Assert-File (Join-Path $ProjectDir 'src\api\main_v1_8.py') 'V1.8 backend entry'
-Assert-File (Join-Path $ProjectDir 'reporter\scheduler_v3.py') 'V3 scheduler'
 
 $logsDir = Join-Path $ProjectDir 'logs'
 if (-not (Test-Path -LiteralPath $logsDir -PathType Container)) {
@@ -121,14 +119,5 @@ Install-OrUpdateService `
     -StdErr (Join-Path $logsDir 'bridge_stderr.log') `
     -RestartDelay 60000
 
-Install-OrUpdateService `
-    -Name 'OPCUAScheduler' `
-    -DisplayName 'OPCUAScheduler' `
-    -Description 'OPC UA Bridge report scheduler (scheduler_v3)' `
-    -AppParameters 'reporter/scheduler_v3.py' `
-    -StdOut (Join-Path $logsDir 'scheduler_stdout.log') `
-    -StdErr (Join-Path $logsDir 'scheduler_stderr.log') `
-    -RestartDelay 5000
-
-Write-Host '[OK] Both services are registered or updated.'
+Write-Host '[OK] OPCUABridge service registered or updated.'
 Write-Host '[!] If Tailscale Serve is used, re-run the tailscale serve command after service restart.'

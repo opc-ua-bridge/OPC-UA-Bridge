@@ -23,6 +23,7 @@ from typing import Optional, Dict, Any, List
 
 from fastapi import FastAPI, Depends, HTTPException, status, Query, Form, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse, RedirectResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -116,6 +117,33 @@ async def get_current_user(cred: HTTPAuthorizationCredentials = Depends(security
         raise HTTPException(status_code=401, detail="账号已被删除或停用",
                             headers={"WWW-Authenticate": "Bearer"})
     return {"username": username, "role": u["role"]}
+
+async def get_current_user_report_view(request: Request) -> Dict[str, Any]:
+    """报告在线打开专用鉴权：新标签无法带 Header，故允许 ?token= 传入。
+
+    校验逻辑与 get_current_user 完全一致（含账号删除/停用检查），只是 token 来源
+    兼容 query 与 Authorization Header 两种。仅用于 HTML 报告在线预览。
+    """
+    token = request.query_params.get("token")
+    if not token:
+        auth = request.headers.get("Authorization", "")
+        token = auth[7:] if auth.startswith("Bearer ") else ""
+    if not token:
+        raise HTTPException(status_code=401, detail="未登录", headers={"WWW-Authenticate": "Bearer"})
+    try:
+        payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
+        username: str = payload.get("sub")
+        if username is None:
+            raise HTTPException(status_code=401, detail="Token 无效")
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token 已过期")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Token 无效")
+    u = await asyncio.to_thread(_user_state_cached, username)
+    if not u or not u["active"]:
+        raise HTTPException(status_code=401, detail="账号已被删除或停用")
+    return {"username": username, "role": u["role"]}
+
 
 async def require_admin(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
     """管理员依赖：只有 role=admin 能过。
@@ -314,6 +342,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# GZip 压缩（P1-1 查询性能配套，2026-12-03）：82 万点响应 ≈ 45MB JSON，
+# gzip 后约 6MB，局域网/Tailscale 传输时间降 5~8 倍，浏览器自动解压零感知
+app.add_middleware(GZipMiddleware, minimum_size=10_000)
 
 # ========== CharsetMiddleware：给所有响应加 charset=utf-8 ==========
 class CharsetMiddleware:
@@ -905,6 +937,11 @@ async def get_config_nodes(user: str = Depends(get_current_user)):
     return {
         "groups": groups, "kinds": kinds, "total": total,
         "ns": ns, "fault_semantics": fault_semantics,
+        # 查询护栏限额下发：前端 updateEstimate 用它做提交前预估，单一事实源在 .env
+        "limits": {
+            "perSeries": settings.QUERY_MAX_BUCKETS_PER_SERIES,
+            "totalPoints": settings.QUERY_MAX_TOTAL_POINTS,
+        },
     }
 
 
@@ -982,23 +1019,49 @@ def _sample_data(rows: List[Dict], interval_seconds: int, start_time: str, end_t
     return sampled
 
 
-def _guard_window_points(start_time: str, end_time: str, interval_seconds: int, limit: int = 1000000) -> None:
-    """透明护栏：防止极端组合（长窗口 + 极小采样间隔）撑爆服务。
-    SQLite 服务端桶聚合实测百万级窗口仅需亚秒级耗时，上限设为 100 万点/条；
-    仅在校验超限时抛 400 并明确提示；非静默截断，正常长窗口（合理间隔）不受影响。"""
-    if not interval_seconds or interval_seconds <= 0:
-        return
+async def _guard_window_points(start_time: str, end_time: str, interval_seconds: int,
+                               node_ids: List[str], history_db=None) -> None:
+    """统一真实数据护栏（2026-12-03 用户定版）。
+
+    两个入口（实时值卡片原始查询 / 历史数据采样查询）一律按【真实返回点数】检测，
+    不再用任何时间估算（估算模型已被实际写入密度打穿过两次）：
+    - interval>0：COUNT(DISTINCT bucket) 真实桶数，与 read_history 桶聚合口径一致；
+    - interval<=0：COUNT(*) 窗口内真实原始行数。
+
+    逐点位判定：单点 > QUERY_MAX_BUCKETS_PER_SERIES（默认 30 万）→ 400；
+    累计 > QUERY_MAX_TOTAL_POINTS（默认 100 万）→ 400。超限一律明确拒绝，非静默截断。
+    计数走 8 线程并行独立只读连接（酸化 19 点实测 0.6 秒），不构成新的性能瓶颈。
+    """
+    lim_series = settings.QUERY_MAX_BUCKETS_PER_SERIES
+    lim_total = settings.QUERY_MAX_TOTAL_POINTS
     try:
         span = (datetime.fromisoformat(end_time) - datetime.fromisoformat(start_time)).total_seconds()
     except (ValueError, TypeError):
         return
     if span <= 0:
         return
-    approx = int(span / interval_seconds)
-    if approx > limit:
+    if history_db is None:
+        return
+
+    # 一次并行统计全部点位的真实点数（采样查桶数 / 原始查行数）
+    counts = await history_db.count_rows_many(
+        node_ids, start_time, end_time, interval_seconds
+    )
+    total = 0
+    for nid in node_ids:
+        n = counts.get(nid, 0)
+        if n > lim_series:
+            raise HTTPException(
+                status_code=400,
+                detail=f"点位 {nid.split('s=')[-1] if 's=' in nid else nid} 窗口内实际数据 {n:,} 行，"
+                       f"超过单条 {lim_series:,} 行上限，请缩小时间范围或加大采样间隔",
+            )
+        total += n
+    if total > lim_total:
         raise HTTPException(
             status_code=400,
-            detail=f"所选范围与采样间隔组合点数过多（约 {approx // 10000} 万点/条），请增大采样间隔或缩小时间范围"
+            detail=f"窗口内实际数据共 {total:,} 行，超过总量上限 {lim_total:,}："
+                   f"请缩小时间范围、减少点位或加大采样间隔（可在 .env 调大 QUERY_MAX_TOTAL_POINTS）",
         )
 
 
@@ -1010,26 +1073,30 @@ async def batch_history_query(req: BatchHistoryRequest, user: str = Depends(get_
     """
     if not opcua_client or not opcua_client.history_db:
         raise HTTPException(status_code=503, detail="历史数据库未就绪")
-    _guard_window_points(req.start_time, req.end_time, req.interval_seconds)
+    await _guard_window_points(req.start_time, req.end_time, req.interval_seconds,
+                               node_ids=req.node_ids, history_db=opcua_client.history_db)
 
     series = []
     total = 0
 
+    # P1-1 查询性能配套（2026-12-03）：并行查询替代 await 逐表串行
+    # （20 表月窗口冷查询实测 5.6s → 并行后 ≈ 最慢单表），并删掉 _sample_data 冗余二次采样
+    # （interval>0 时 read_history 已在 SQL 层桶聚合；interval=0 时其本身返回全量原样，二次采样均为空操作）
+    rows_map = await opcua_client.history_db.read_history_many(
+        node_ids=req.node_ids,
+        start_time=req.start_time,
+        end_time=req.end_time,
+        interval_seconds=req.interval_seconds,
+    )
     for node_id in req.node_ids:
-        rows = await opcua_client.history_db.read_history(
-            node_id=node_id,
-            start_time=req.start_time,
-            end_time=req.end_time,
-            interval_seconds=req.interval_seconds,
-        )
-        sampled = _sample_data(rows, req.interval_seconds, req.start_time, req.end_time)
+        rows = rows_map.get(node_id, [])
         series.append({
             "node_id": node_id,
             "display_name": node_id.split("s=")[-1] if "s=" in node_id else node_id,
-            "points": [{"timestamp": r["timestamp"], "value": r["value"]} for r in sampled],
-            "count": len(sampled),
+            "points": [{"timestamp": r["timestamp"], "value": r["value"]} for r in rows],
+            "count": len(rows),
         })
-        total += len(sampled)
+        total += len(rows)
 
     return {"series": series, "interval_seconds": req.interval_seconds, "total_points": total}
 
@@ -1043,7 +1110,8 @@ async def batch_history_export(req: BatchHistoryRequest, user: str = Depends(get
     """
     if not opcua_client or not opcua_client.history_db:
         raise HTTPException(status_code=503, detail="历史数据库未就绪")
-    _guard_window_points(req.start_time, req.end_time, req.interval_seconds)
+    await _guard_window_points(req.start_time, req.end_time, req.interval_seconds,
+                               node_ids=req.node_ids, history_db=opcua_client.history_db)
 
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -1406,6 +1474,10 @@ class NodeSyncApplyRequest(BaseModel):
     confirm: bool = Field(False, description="整包替换的二次确认")
 
 
+class NodeSyncRegisterKindsRequest(BaseModel):
+    kind_labels: Dict[str, str] = Field(..., description="未登记仪表前缀 -> 用户填写的中文名，如 {'YL': '运行信号'}")
+
+
 class NodeSyncRollbackRequest(BaseModel):
     backup_name: Optional[str] = Field(None, description="留空 = 回滚到最近一次备份")
 
@@ -1462,6 +1534,20 @@ async def node_sync_apply(req: NodeSyncApplyRequest,
     return result
 
 
+@app.post("/api/v1/nodes/sync/register-kinds", tags=["点位同步"])
+async def node_sync_register_kinds(req: NodeSyncRegisterKindsRequest,
+                                   user: Dict[str, Any] = Depends(require_admin)):
+    """登记预览中发现的未登记仪表前缀中文名，写回命名规则并即时生效。"""
+    svc = _node_sync_service()
+    loop = asyncio.get_running_loop()
+    try:
+        return await loop.run_in_executor(
+            None, lambda: svc.register_kinds(
+                req.kind_labels, user.get("username", "unknown")))
+    except svc.SyncError as e:
+        raise HTTPException(e.status_code, e.message)
+
+
 @app.post("/api/v1/nodes/sync/rollback", tags=["点位同步"])
 async def node_sync_rollback(req: NodeSyncRollbackRequest,
                              user: Dict[str, Any] = Depends(require_admin)):
@@ -1482,13 +1568,170 @@ async def node_sync_status(user: Dict[str, Any] = Depends(require_admin)):
     return {"backups": svc.list_backups()[:10]}
 
 
+# ==================== 电机预测性维护：测点同步 + 健康报告 ====================
+def _motor_service():
+    """延迟导入服务层；与点位同步同构，不增加启动期依赖。"""
+    bridge_root = Path(__file__).resolve().parents[2]
+    scripts_dir = str(bridge_root / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import motor_health_service as svc
+    return svc
+
+
+class MotorApplyRequest(BaseModel):
+    preview_id: str = Field(..., description="preview 返回的 preview_id")
+    confirm_large_drop: bool = Field(False, description="勾选「我确认删除多台电机」")
+
+
+# 报告生成任务（复用报表 job 模式：线程池执行 + 轮询 + 归属校验）
+@_dc
+class _MotorReportJob:
+    id: str
+    owner: str
+    status: str = "pending"          # pending | running | done | error
+    message: str = "排队中"
+    filename: str = ""
+    path: str = ""
+    error: str = ""
+    created_at: float = _df(default_factory=time.time)
+
+
+_MOTOR_JOBS: Dict[str, _MotorReportJob] = {}
+_MOTOR_JOBS_LOCK = threading.Lock()
+_MOTOR_FUTURES = set()
+
+
+def _run_motor_report_job(job_id: str, username: str):
+    svc = _motor_service()
+    with _MOTOR_JOBS_LOCK:
+        job = _MOTOR_JOBS.get(job_id)
+        if job is None:
+            return
+        job.status = "running"
+        job.message = "正在扫描历史数据并生成健康报告..."
+    try:
+        result = svc.generate_report(username)
+        with _MOTOR_JOBS_LOCK:
+            job.status = "done"
+            job.filename = result["filename"]
+            job.path = result["path"]
+            job.message = result["message"]
+    except Exception as exc:
+        logger.error("motor_report_failed", error=str(exc))
+        with _MOTOR_JOBS_LOCK:
+            job.status = "error"
+            job.error = str(exc)
+            job.message = "生成失败：" + str(exc)
+
+
+@app.get("/api/v1/motor/status", tags=["电机维护"])
+async def motor_status(user: Dict[str, Any] = Depends(get_current_user)):
+    """当前电机清单（测点/铭牌）与配置备份列表。"""
+    return _motor_service().current_status()
+
+
+@app.post("/api/v1/motor/points/preview", tags=["电机维护"])
+async def motor_points_preview(
+    file: UploadFile = File(...),
+    user: Dict[str, Any] = Depends(require_admin),
+):
+    """上传电机测点表 -> 结构化 diff 预览。不写生产 motors.json。"""
+    svc = _motor_service()
+    data = await file.read()
+    loop = asyncio.get_running_loop()
+    try:
+        return await loop.run_in_executor(
+            None, lambda: svc.create_preview(data, file.filename or "upload.xlsx",
+                                             user.get("username", "unknown")))
+    except svc.MotorServiceError as e:
+        raise HTTPException(e.status_code, e.message)
+
+
+@app.post("/api/v1/motor/points/apply", tags=["电机维护"])
+async def motor_points_apply(req: MotorApplyRequest,
+                             user: Dict[str, Any] = Depends(require_admin)):
+    """确认应用：备份 -> 原子写 motors.json -> 写后校验 -> 审计。"""
+    svc = _motor_service()
+    loop = asyncio.get_running_loop()
+    try:
+        return await loop.run_in_executor(
+            None, lambda: svc.apply_preview(
+                req.preview_id, user.get("username", "unknown"),
+                confirm_large_drop=req.confirm_large_drop))
+    except svc.MotorServiceError as e:
+        raise HTTPException(e.status_code, e.message)
+
+
+@app.post("/api/v1/motor/health/report", tags=["电机维护"])
+async def motor_health_generate(user: Dict[str, Any] = Depends(require_admin)):
+    """创建健康报告生成任务（后台线程），返回 job_id。"""
+    with _MOTOR_JOBS_LOCK:
+        if any(j.status in ("pending", "running") for j in _MOTOR_JOBS.values()):
+            raise HTTPException(status_code=409, detail="已有报告任务正在生成，请稍候")
+        job_id = uuid.uuid4().hex[:16]
+        _MOTOR_JOBS[job_id] = _MotorReportJob(
+            id=job_id, owner=user["username"])
+    loop = asyncio.get_running_loop()
+    future = loop.run_in_executor(None, _run_motor_report_job, job_id, user["username"])
+    _MOTOR_FUTURES.add(future)
+    future.add_done_callback(_MOTOR_FUTURES.discard)
+    return {"job_id": job_id, "status": "pending", "message": "报告任务已提交"}
+
+
+@app.get("/api/v1/motor/health/report/{job_id}", tags=["电机维护"])
+async def motor_health_report_status(job_id: str,
+                                     user: Dict[str, Any] = Depends(get_current_user)):
+    """轮询报告生成进度。"""
+    with _MOTOR_JOBS_LOCK:
+        job = _MOTOR_JOBS.get(job_id)
+        if job is None:
+            raise HTTPException(404, "任务不存在或已过期")
+        if job.owner != user["username"]:
+            raise HTTPException(403, "无权查看该任务")
+        return {"job_id": job.id, "status": job.status, "message": job.message,
+                "filename": job.filename, "error": job.error}
+
+
+@app.get("/api/v1/motor/health/reports", tags=["电机维护"])
+async def motor_health_reports(user: Dict[str, Any] = Depends(get_current_user)):
+    """已生成的健康报告列表（倒序）。"""
+    return {"reports": _motor_service().list_reports()}
+
+
+@app.get("/api/v1/motor/health/reports/{filename}/view", tags=["电机维护"])
+async def motor_health_report_view(filename: str,
+                                   user: Dict[str, Any] = Depends(get_current_user_report_view)):
+    """在线打开健康报告（HTML，不缓存）。"""
+    svc = _motor_service()
+    try:
+        path = svc.resolve_report(filename)
+    except svc.MotorServiceError as e:
+        raise HTTPException(e.status_code, e.message)
+    return _FileResponse(path, media_type="text/html; charset=utf-8",
+                         headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/v1/motor/health/reports/{filename}/download", tags=["电机维护"])
+async def motor_health_report_download(filename: str,
+                                       user: Dict[str, Any] = Depends(get_current_user)):
+    """远程下载健康报告到用户电脑。"""
+    svc = _motor_service()
+    try:
+        path = svc.resolve_report(filename)
+    except svc.MotorServiceError as e:
+        raise HTTPException(e.status_code, e.message)
+    return _FileResponse(path, filename=filename,
+                         media_type="text/html; charset=utf-8")
+
+
 # 启动说明
 if __name__ == "__main__":
     import uvicorn
     
     logger.info("starting_opcua_bridge")
     uvicorn.run(
-        "src.api.main_v1_7:app",
+        "src.api.main_v1_8:app",
         host=settings.HOST,
         port=settings.PORT,
         reload=settings.DEBUG,

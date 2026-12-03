@@ -1,9 +1,10 @@
 # OPC-UA-Bridge 项目长期记忆
 
-## 版本与冻结
+## 版本与备份（2026-12-03 冻结机制已废除）
 
-- 冻结成功版本：`src/api/main_v1_6.py`、`dashboard_v3.html`、`reporter/web_report.py`、`src/opcua_client/client.py`。用户确认“成功/测试成功”后不要直接改，先复制新版本。
-- 当前活跃版本：`src/api/main_v1_7.py` + `dashboard_v4.html`；`src/api/main.py` 只是稳定别名，指向 `main_v1_7:app`。
+- **冻结机制已废除**（用户明确）：成功版本不再复制 file_v2 / 冻结不动，**直接在原文件上改，动手前先备份到项目根 `_backups/`**（跨项目 MEMORY.md 规则 10/16）。
+- 旧冻结对象已处置：`main_v1_5/6/7.py`、`reporter/web_report.py` 等已删除，快照在 `_backups/20261203_cleanup/{rollback,frozen_versions}/`；`dashboard_v3.html` 已删，快照在 `frozen_versions/`；`src/opcua_client/client.py` 仍在项目内（后续改动前照常备份即可）。
+- 当前活跃版本：`src/api/main_v1_8.py` + `dashboard_v4.html`；`src/api/main.py` 稳定别名指向 `main_v1_8:app`；Dockerfile/NSSM 均用 v1_8。
 
 ## P2 全量优化（2026-11-17）
 
@@ -39,3 +40,26 @@
 - 派生 ERR 位号时曾写 `pv_short[:-4]` 硬截「.PV」，把 `IIAS_05A102.PV` 截成 `IIAS_05A10.ERR` 少一位。截后缀必须用 `[:-len(suffix)]`，禁止手写字符数。
 - `points_by_kind` 的中文标签反查依赖 `load_motor_config()` 返回里带 `kinds`；改造 loader 时若漏返回 `kinds`，中文入参（如「温度」）会静默返回空列表。
 - 转速/温度/振动/频率等物理测点做趋势评级前**必须过滤 `value<=0` 的无效采样**：转速表约 40% 是 0，且曾出现 2026-11 整月全 0/负值（停机/断线），全量均值把基线 147 拉到现值 -0.4，导致 10 台全报 -100% 假漂移。修复为聚合 SQL 加 `WHERE value > 0`（与电流 `value>stop_max` 筛运行段同理），无有效样本则该月不参与。教训：物理量的 0/负值通常是停机/无效，直接平均会造成 -100% 假故障。
+
+## 电机预测性维护看板模块（2026-12-03）
+
+- 看板 `dashboard_v4.html` 新增「🔧 电机预测性维护」面板三按钮：①同步电机测点表（上传→预览diff→确认应用）②生成健康度报告（后台任务+轮询）③打开/下载所有报告。
+- 服务层 `scripts/motor_health_service.py`（新建，复用优先不改原脚本）：调 `import_motor_table.read_table` 做上传预览与结构化 diff；`apply_preview` 备份旧 motors.json 到 config/history + 原子写 + 写后校验 + 审计；报告生成调 `motor_health_weekly.analyze_motor/build_html`。8 个端点 `/api/v1/motor/*` 在 `main_v1_8.py`。
+- **报告在线打开用 `?token=`**：新标签无法带 Header，新增 `get_current_user_report_view` 依赖兼容 query token 与 Header，校验逻辑与 get_current_user 一致。下载走 authFetch blob，上传用 FormData（绕开 authFetch 默认 JSON Content-Type）。
+- **性能红线**：单台电机历史表约 1000 万行，`analyze_motor` 全表聚合单台约 14s，10 台串行 140s+。服务层 `generate_report` 必须每台独立只读连接 + `ThreadPoolExecutor(8)` 并发（判据函数一行不改），实测 62.5s。所有重活放线程池，不占 uvicorn 事件循环。
+- 定位边界：10 台仅电流+搅拌转速，无振动/温度/故障样本 → 是健康评估+早期预警，非真正 RUL 预测。阈值 `health_thresholds.json` 非电流测点仍标"经验值待现场校准"。
+- 看板转义函数是 `esc(s)`（不是 escapeHtml）；`HTTPException(code, msg, detail=msg)` 会 TypeError，只传 `(code, detail)`。
+
+## 判据口径与点位同步命名（2026-12-03 晚）
+
+- 电机健康报告判据（用户逐条确认）：电流漂移=后段月均 vs 前段月均（≥4月取各2月），文案必须写明具体月份；波动/负载/峭度趋势保留；**故障报警判据已删**（ERR 采样行数口径不合理，后续多测点都带 ERR 不能逐个统计）。启停优先用 YL 运行信号 0→1 跳变，无数据回退电流反推，title 标来源。
+- 电机测点表已加"运行信号"列（G 列 `YL_05A102.PV` 格式），`import_motor_table.KIND_MAP` 有 `"运行信号": ("run","",["YL"])`，输出 `run_short_name`。当前 YL 点位**尚未落库**，等 OPC opc.tcp://*** 恢复订阅后自动切到 YL 口径。
+- **规则缓存坑**：`sync_nodes_v2.RULES` 是 import 时加载一次。任何写 `naming_rules.json` 的操作后必须 `S.RULES = S.load_rules()`，否则当次 apply 生成的 nodes.py 用旧规则。
+- 点位同步新前缀命名：`POST /api/v1/nodes/sync/register-kinds` + `web_node_sync.register_kinds()`，前端预览列输入框，未命名禁止 apply。已登记类型自动沿用，避免"YL YL"代码重复。YL 已登记为"运行信号"。
+- 历史库 `data/history.db` 表名是哈希式 `h_ns_eq_1_sc_s_eq_XXX_dot_PV`，查点位必须用 `find_table()`（短名→点号替换→后缀 LIKE），不能按点位名直接 LIKE。
+
+- **备份统一化（2026-12-03 永久规则）**：所有备份放项目根 `_backups/`（按类别子文件夹+README.txt），禁止散落 .bak；删除前先备份。当次备份：`_backups/20261203_cleanup/`（含每分钟报表与历史 main 的回滚包 rollback/）。
+- **中文文件名操作**：MSYS bash 直传中文参数不可靠（cp 报 No such file），批量中文文件操作用 Python pathlib/shutil。
+- **服务日志轮转**：NSSM 运行中 open('w') 截断会产生 NTFS 空洞（du 虚涨），正确顺序=先 nssm stop → 截断 → start。
+
+- **删除后不留空文件夹（2026-12-04 永久规则18）**：清空文件夹后连空目录一起删，需要时代码 mkdir(exist_ok=True) 会重建；清理后 `find . -type d -empty` 扫一遍。

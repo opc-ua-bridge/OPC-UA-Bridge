@@ -78,8 +78,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; b
 .qr-btn { background:var(--bg); color:var(--text2); border:1px solid var(--border); border-radius:6px; padding:5px 11px; font-size:12px; cursor:pointer; }
 .qr-btn:hover { border-color:var(--accent); color:var(--text); }
 .qr-btn.active { border-color:var(--accent); color:var(--accent); background:rgba(88,166,255,0.10); }
-.qr-hint { font-size:11px; color:var(--text2); margin-left:4px; }
-.est-box { font-size:12px; color:var(--accent); padding:5px 0; display:inline-block; }
+.est-box { font-size:13px; color:var(--accent); background:var(--bg); border:1px solid var(--border); border-radius:6px; padding:6px 10px; min-width:130px; max-width:360px; display:inline-block; line-height:1.5; box-sizing:border-box; }
 .basket-row { display:flex; align-items:flex-start; gap:8px; margin-top:12px; }
 .chips { display:flex; flex-wrap:wrap; gap:6px; flex:1; }
 .chip { display:inline-flex; align-items:center; gap:6px; background:var(--bg); border:1px solid var(--border); border-radius:12px; padding:3px 9px; font-size:11px; }
@@ -88,7 +87,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; b
 .chip-empty { font-size:11px; color:var(--text2); }
 .panel { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
 .panel h2 { font-size: 14px; color: var(--accent); margin-bottom: 12px; }
-.controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-bottom: 12px; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; margin-bottom: 12px; }
 .control-group { display: flex; flex-direction: column; gap: 4px; }
 .control-group label { font-size: 11px; color: var(--text2); }
 .control-group input, .control-group select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 13px; outline: none; }
@@ -393,7 +392,6 @@ table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
       <button class="qr-btn" id="qryesterday" onclick="setQuickRange('yesterday')">昨天</button>
       <button class="qr-btn" id="qr7d" onclick="setQuickRange('7d')">最近 7 天</button>
       <button class="qr-btn" id="qrcustom" onclick="setQuickRange('custom')">自定义</button>
-      <span class="qr-hint" id="qrHint">数据库原始粒度约 3 秒/点，间隔越小点越多</span>
     </div>
 
     <div class="controls">
@@ -432,9 +430,8 @@ table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
 
     <div style="margin-top:10px; display:flex; gap:8px; align-items:center;">
       <button class="btn" id="btnQuery" onclick="queryHistory()">🔍 查询</button>
-      <button class="btn btn-outline" id="btnExport" onclick="exportExcel()" disabled>📥 导出 Excel</button>
+      <button class="btn btn-outline" id="btnExport" onclick="exportExcel()" disabled title="导出画面上这份查询结果（本地生成，秒下）">📥 导出数据</button>
       <button class="btn btn-outline" onclick="clearBasket()" title="清空历史查询已选点位">🗑 清空已选</button>
-      <span class="qr-hint" id="queryHint"></span>
     </div>
   </div>
 
@@ -523,6 +520,21 @@ table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
       </table>
     </div>
   </div>
+
+<!-- ===== 电机预测性维护 ===== -->
+<div class="panel" id="motorPanel">
+  <h2>🔧 电机预测性维护</h2>
+  <div style="font-size:12px;color:var(--text2);margin:-4px 0 14px;line-height:1.6">
+    基于电流/转速等测点的健康评估（电流漂移、波动、负载率、冲击成分）。判定与周报同源；无数据的测点自动跳过。
+  </div>
+  <div class="filter-bar" style="flex-wrap:wrap;gap:10px;align-items:center">
+    <button class="btn btn-outline" onclick="openMotorSync()" title="上传最新电机测点表并同步到 motors.json（管理员）">📤 同步电机测点表</button>
+    <button class="btn btn-outline" id="motorGenBtn" onclick="generateMotorReport()" title="扫描历史数据，生成最新电机健康度报告（管理员）">⚡ 生成健康度报告</button>
+    <button class="btn btn-outline" onclick="openMotorReports()" title="在线打开或下载所有已生成的电机健康度报告">📂 打开/下载报告</button>
+    <span id="motorStatus" style="font-size:12px;color:var(--text2)">当前电机：加载中…</span>
+  </div>
+  <div id="motorReportProgress" style="display:none;font-size:12px;color:var(--accent);margin-top:10px"></div>
+</div>
 </div>
 
 <!-- 卡片弹窗 -->
@@ -531,7 +543,7 @@ table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
     <div class="modal-header">
       <h3 id="popupTitle">节点趋势</h3>
       <div style="display:flex;align-items:center;gap:8px">
-        <button class="modal-export" onclick="exportPopupExcel()">📥 导出 Excel</button>
+        <button class="modal-export" onclick="exportPopupExcel()">📥 导出数据</button>
         <button class="modal-close" onclick="closePopup()">✕</button>
       </div>
     </div>
@@ -543,7 +555,7 @@ table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
         </div>
       </div>
       <div class="modal-right">
-        <div class="modal-chart-label">📈 历史趋势（全量原始数据，无采样时间间隔）</div>
+        <div class="modal-chart-label">📈 历史趋势（全量原始数据）</div>
         <div class="modal-time-row">
           <div class="control-group">
             <label for="popupStartTime">开始时间</label>
@@ -558,6 +570,7 @@ table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
         <div class="modal-chart-wrap" id="popupHistWrap" style="flex:1;min-height:250px;">
           <canvas id="popupHistChart"></canvas>
         </div>
+        <div id="popupHistStat" style="text-align:right;font-size:11px;color:#8b949e;padding:4px 6px 0;"></div>
       </div>
     </div>
   </div>
@@ -591,6 +604,48 @@ table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
         <canvas id="faultTrendChart"></canvas>
       </div>
     </div>
+  </div>
+</div>
+
+<!-- 电机测点表同步弹窗 -->
+<div id="motorSyncOverlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:220;align-items:center;justify-content:center;padding:16px">
+  <div style="background:var(--panel,#161b22);border:1px solid var(--border);border-radius:12px;width:min(520px,100%);max-height:88vh;overflow:auto;padding:20px">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
+      <h3 style="font-size:16px">同步电机测点表</h3>
+      <button class="modal-close" onclick="closeMotorSync()" title="关闭">✕</button>
+    </div>
+    <div style="font-size:11px;color:var(--text2);margin-bottom:16px;line-height:1.6">
+      Excel 是真相源：表内没有的电机会被删除。应用前自动备份旧配置。新增测点需先在「点位清单」完成同步且 SQLite 有历史数据，才会纳入健康评级。
+    </div>
+    <label style="display:block;border:1px dashed var(--border);border-radius:10px;padding:16px;text-align:center;cursor:pointer" title="选择 .xlsx 电机测点表">
+      <div style="font-size:22px">📄</div>
+      <div style="font-size:13px;margin:6px 0">点击选择「电机测点表.xlsx」</div>
+      <input type="file" id="motorTableFile" accept=".xlsx" style="display:none" onchange="onMotorFileChosen()">
+      <span id="motorFileName" style="font-size:11px;color:var(--text2)">未选择文件</span>
+    </label>
+    <div id="motorPreviewBox" style="display:none;margin-top:14px;padding:14px;border:1px solid var(--border);border-radius:10px;background:var(--bg)">
+      <div style="font-size:12px;font-weight:600;margin-bottom:8px">变更预览</div>
+      <div id="motorPreviewText" style="font-size:12px;color:var(--text2);line-height:1.8"></div>
+      <label id="motorConfirmWrap" style="display:none;font-size:12px;margin-top:10px;color:var(--orange)">
+        <input type="checkbox" id="motorConfirmDrop"> 我确认删除多台电机
+      </label>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:18px">
+      <button class="btn btn-outline" onclick="closeMotorSync()">取消</button>
+      <button class="btn" id="motorPreviewBtn" onclick="previewMotorTable()" disabled>预览变更</button>
+      <button class="btn" id="motorApplyBtn" onclick="applyMotorTable()" style="display:none">确认同步</button>
+    </div>
+  </div>
+</div>
+
+<!-- 电机健康报告列表弹窗 -->
+<div id="motorReportsOverlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:220;align-items:center;justify-content:center;padding:16px">
+  <div style="background:var(--panel,#161b22);border:1px solid var(--border);border-radius:12px;width:min(560px,100%);max-height:88vh;overflow:auto;padding:20px">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
+      <h3 style="font-size:16px">电机健康度报告</h3>
+      <button class="modal-close" onclick="closeMotorReports()" title="关闭">✕</button>
+    </div>
+    <div id="motorReportList" style="font-size:12px;color:var(--text2)">加载中…</div>
   </div>
 </div>
 
@@ -745,6 +800,14 @@ table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
         <div id="syncDanger" class="sync-danger" style="display:none"></div>
         <div id="syncHard" class="sync-danger" style="display:none"></div>
         <div id="syncWarn" class="sync-warn" style="display:none"></div>
+        <div id="syncKindBox" style="display:none;margin:10px 0;padding:10px 12px;border:1px solid var(--orange,#e65100);border-radius:8px;background:rgba(230,81,0,.06)">
+          <div style="font-weight:500;margin-bottom:6px">🆕 新仪表类型需要中文名（未登记前缀直接用代码显示，会出现"YL YL"这类重复）</div>
+          <div id="syncKindRows" style="display:flex;flex-direction:column;gap:6px"></div>
+          <div style="margin-top:8px;display:flex;align-items:center;gap:10px">
+            <button type="button" class="sync-btn-ghost" id="syncKindSaveBtn" onclick="saveSyncKindNames()">💾 保存命名</button>
+            <span id="syncKindMsg" style="font-size:12px;color:var(--text2)">已有类型自动沿用原中文名，只需给新前缀填一个叫法。</span>
+          </div>
+        </div>
         <div class="sync-sec-title">变更明细（请核对后再写入）</div>
         <div class="sync-list" id="syncDiff"></div>
         <label class="sync-chk" id="syncLargeChk" style="display:none"><input type="checkbox" id="syncLargeConfirm"> 我确认大幅删减点位</label>
@@ -1263,7 +1326,8 @@ document.addEventListener('DOMContentLoaded', () => {
 // 位点配置全部来自后端 /api/v1/config/nodes（由 Excel 位点表同步而来），
 // 看板不再硬编码任何点位。
 
-let CONFIG      = { groups: [], kinds: [], total: 0, ns: 'ns=1;s=', fault_semantics: null };
+let CONFIG      = { groups: [], kinds: [], total: 0, ns: 'ns=1;s=', fault_semantics: null,
+                    limits: { perSeries: 300000, totalPoints: 1000000 } };  // 服务端下发，缺失时用兜底值
 
 // 换厂适配：命名空间、故障值语义、短名解析一律取自后端下发配置，不写死。
 function nsPrefix() { return (CONFIG && CONFIG.ns) || 'ns=1;s='; }
@@ -1304,6 +1368,10 @@ async function loadConfig(resetAfterSync) {
   const resp = await authFetch('/api/v1/config/nodes');
   if (!resp.ok) throw new Error('接口返回 ' + resp.status);
   CONFIG = await resp.json();
+  // 服务端未下发 limits 时（旧版后端），保留默认兜底值
+  if (!CONFIG.limits || typeof CONFIG.limits !== 'object') {
+    CONFIG.limits = { perSeries: 300000, totalPoints: 1000000 };
+  }
   ALL_POINTS = [];
   for (const g of CONFIG.groups) {
     for (const n of g.nodes) {
@@ -1694,8 +1762,21 @@ function updateEstimate() {
   if (!(secs > 0)) { box.textContent = '--'; return; }
   const per = Math.floor(secs / iv);
   const total = per * n;
-  box.textContent = per + ' 点/条 × ' + n + ' 条 ≈ ' + total + ' 点';
-  box.style.color = per > 1000000 ? 'var(--red)' : (per > 200000 ? 'var(--orange)' : 'var(--accent)');
+  // 限额从服务端 CONFIG.limits 下发（.env 可调），前端不硬编码。
+  // 注意：这只是「窗口÷间隔」的理论估算；服务端按真实数据量（原始行数/真实桶数）判定，
+  // 数据稀疏时实际点数远小于估算。故这里只做量级预警，不作「会被拒绝」的断言。
+  const lim = CONFIG.limits || { perSeries: 300000, totalPoints: 1000000 };
+  let warn = '';
+  if (total > lim.totalPoints) warn = ' ⚠ 量级偏大';
+  else if (per > lim.perSeries) warn = ' ⚠ 单条偏多';
+  const dur = secs >= 86400 ? (secs / 86400).toFixed(secs % 86400 ? 1 : 0) + ' 天'
+            : secs >= 3600 ? (secs / 3600).toFixed(secs % 3600 ? 1 : 0) + ' 小时'
+            : Math.round(secs / 60) + ' 分钟';
+  box.innerHTML = '理论约 ' + total.toLocaleString() + ' 点' + warn
+    + '<br><span style="font-size:11px;color:var(--text2);font-weight:normal">'
+    + '= ' + n + ' 点位 × ' + per.toLocaleString() + ' 桶/点（每点 ' + secs.toLocaleString() + ' 秒（' + dur + '）÷ ' + iv + ' 秒间隔）'
+    + '（实际按库内真实数据量判定）</span>';
+  box.style.color = warn ? 'var(--orange)' : 'var(--accent)';
 }
 
 // ---------- 仪表故障查询（独立分区，仅查 ERR 历史）----------
@@ -2029,6 +2110,33 @@ function _faultBucketGrid(series, startStr, iv) {
   }
   return out;
 }
+// 数值序列版桶对齐：每桶取离桶起点最近的值（与原服务端导出口径一致），缺失桶留空。
+// 供 exportExcel 本地生成 Excel 使用——与 _faultBucketGrid 的区别：保留原始数值而非 0/1。
+function _bucketGridNum(series, startStr, iv) {
+  const out = { labels: [], values: [] };
+  // startStr 来自 queryHistory 存的 body.start_time，已是补过秒的 ISO 格式（如 2026-11-03T10:00:00），
+  // 直接解析；不能再次拼接 ':00'（会变成 10:00:00:00 非法日期 → 返回全空 → 导出空表，2026-12-03 修复）
+  const startMs = new Date(startStr || '').getTime();
+  if (!series || !series.length || isNaN(startMs) || !iv || iv <= 0) return out;
+  const best = new Map();
+  for (const p of series) {
+    const tMs = new Date(String(p.timestamp).replace(/\.\d+$/, '')).getTime();
+    if (isNaN(tMs)) continue;
+    const b = Math.floor((tMs - startMs) / 1000 / iv);
+    if (b < 0) continue;
+    const dist = Math.abs(tMs - (startMs + b * iv * 1000));
+    const cur = best.get(b);
+    if (!cur || dist < cur.dist) best.set(b, { dist, value: p.value });
+  }
+  if (!best.size) return out;
+  const maxB = Math.max(...best.keys());
+  for (let b = 0; b <= maxB; b++) {
+    out.labels.push(_fmtLocalFull(new Date(startMs + b * iv * 1000)));
+    const hit = best.get(b);
+    out.values.push(hit ? hit.value : null);
+  }
+  return out;
+}
 function _downloadXlsMulti(filename, sheets) {
   let xml = '<?xml version="1.0" encoding="UTF-8"?>\n<?mso-application progid="Excel.Sheet"?>\n'
     + '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">\n'
@@ -2292,7 +2400,8 @@ async function queryHistory() {
       throw new Error(d.detail || ('接口返回 ' + resp.status));
     }
     const data = await resp.json();
-    lastQueryData = data;
+    // 存窗口参数：exportExcel 本地生成时做桶对齐要用（服务端响应不含 start/end）
+    lastQueryData = { ...data, start_time: body.start_time, end_time: body.end_time };
     drawChart(data);
     document.getElementById('btnExport').disabled = false;
     document.getElementById('chartEmpty').style.display = 'none';
@@ -2308,6 +2417,17 @@ async function queryHistory() {
 // 数据断点检测：相邻两点间隔超过阈值时插入一个 null 点。
 // 不这么做的话 Chart.js 会把前后两点直连成一条平滑线，断链/缺数段看起来像「数据平稳」，
 // 插入 null 后线会在此断开，一眼看出「这段时间真的没有数据」。
+// 画图降采样（P1-1 配套，2026-12-03）：82 万点直接喂 Chart.js 会冻结主线程 5~30 秒。
+// 均匀步长抽稀到 maxN 点内画图——导出 Excel 仍用 lastQueryData 全量数据，互不影响。
+// 返回 {pts, step}：step 为实际抽稀步长，调用方需把 gap 阈值同步放大 step 倍防误判断线。
+function _decimateForDraw(points, maxN) {
+  if (!points || points.length <= maxN) return { pts: points, step: 1 };
+  const step = Math.ceil(points.length / maxN);
+  const out = [];
+  for (let i = 0; i < points.length; i += step) out.push(points[i]);
+  return { pts: out, step: step };
+}
+
 function _withGaps(points, gapSecs) {
   const out = [];
   if (!points || !points.length) return out;
@@ -2343,16 +2463,21 @@ function drawChart(data) {
   const ivMain = parseInt(document.getElementById('interval').value) || 0;
   const gapSecs = ivMain > 0 ? Math.max(ivMain * 3, 60) : 60;
 
-  const datasets = data.series.map((s, i) => ({
-    label: s.display_name,
-    data: _withGaps(s.points, gapSecs),
-    borderColor: colors[i % colors.length],
-    backgroundColor: colors[i % colors.length] + '20',
-    borderWidth: 1.5,
-    pointRadius: 0,
-    tension: 0.1,
-    spanGaps: false,   // 遇到 null 断线，不跨过缺失段
-  }));
+  // 每条序列抽稀到 5万/条数 上限（至少 2000 点保细节）；gap 阈值按各自步长放大
+  const maxPerSeries = Math.max(2000, Math.floor(50000 / Math.max(1, data.series.length)));
+  const datasets = data.series.map((s, i) => {
+    const d = _decimateForDraw(s.points, maxPerSeries);
+    return {
+      label: s.display_name,
+      data: _withGaps(d.pts, gapSecs * d.step),
+      borderColor: colors[i % colors.length],
+      backgroundColor: colors[i % colors.length] + '20',
+      borderWidth: 1.5,
+      pointRadius: 0,
+      tension: 0.1,
+      spanGaps: false,   // 遇到 null 断线，不跨过缺失段
+    };
+  });
 
   chart = new Chart(ctx, {
     type: 'line',
@@ -2397,34 +2522,43 @@ function drawChart(data) {
   });
 }
 
-// 导出 Excel
+// 导出 CSV：本地生成（所见即所得）。数据来自最近一次查询结果 lastQueryData，
+// 不再回服务端重新生成——旧版 /api/v1/history/export 同步跑 openpyxl 会阻塞整个服务（P1-1，已废弃）。
+// 2026-12-03 定版：与弹窗导出统一 CSV（带 BOM，时间用 ="..." 包裹防 Excel 转日期格式）。
 async function exportExcel() {
-  if (!lastQueryData) return;
-  const nodes = getSelectedNodes();
-  if (nodes.length === 0) return;
-
-  const body = {
-    node_ids: nodes,
-    start_time: document.getElementById('startTime').value + ':00',
-    end_time: document.getElementById('endTime').value + ':00',
-    interval_seconds: parseInt(document.getElementById('interval').value)
-  };
-
-  try {
-    const resp = await authFetch(API.export, {
-      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
-    });
-    const blob = await resp.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = resp.headers.get('Content-Disposition')?.match(/filename="(.+)"/)?.[1] || 'report.xlsx';
-    a.click();
-    URL.revokeObjectURL(url);
-    toast('报表已下载');
-  } catch (e) {
-    toast('导出失败: ' + e.message);
+  if (!lastQueryData || !lastQueryData.series || !lastQueryData.series.length) {
+    toast('请先点击「查询」，导出的就是画面上这份结果');
+    return;
   }
+  const iv = lastQueryData.interval_seconds || 0;
+  const nRows = Math.max(0, ...lastQueryData.series.map(s => s.points.length));
+  if (nRows <= 0) { toast('所选时间范围内没有数据'); return; }
+
+  // 桶对齐（与画图同口径）：每行 = 时间 + 每点位一列，缺失桶留空
+  const grids = lastQueryData.series.map(s => _bucketGridNum(s.points, lastQueryData.start_time, iv));
+  const q = s => '"' + String(s == null ? '' : s).replace(/"/g, '""') + '"';
+  const header = '"时间",' + lastQueryData.series.map(s =>
+    q(s.display_name + (UNIT_MAP[s.node_id] ? ' (' + UNIT_MAP[s.node_id] + ')' : ''))).join(',');
+  const lines = ['\uFEFF' + header];
+  for (let r = 0; r < nRows; r++) {
+    const cells = ['="' + (grids[0].labels[r] || '') + '"'];
+    for (const g of grids) {
+      const v = g.values[r];
+      cells.push(v == null ? '' : String(v));
+    }
+    lines.push(cells.join(','));
+  }
+  const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'opcua_export_' + _fmtLocalFull(new Date()).replace(/[-: ]/g, '') + '.csv';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  toast('已导出 ' + nRows.toLocaleString() + ' 行 × ' + lastQueryData.series.length + ' 个点位'
+    + (nRows > 1048576 ? '。注意：数据量超过 1,048,576 行，部分工具可能无法完整显示，建议分批导出' : ''));
 }
 
 function toast(msg, aboveLogin) {
@@ -2616,7 +2750,8 @@ function exportPopupExcel() {
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
   toast(`已导出 ${rows.length} 条历史数据`
-    + (gapCount ? `（含 ${gapCount} 处数据缺口，已各插一行空值）` : ''));
+    + (gapCount ? `（含 ${gapCount} 处数据缺口，已各插一行空值）` : '')
+    + (rows.length > 1048576 ? '。注意：数据量超过 1,048,576 行，部分工具可能无法完整显示，建议分批导出' : ''));
 }
 
 function updatePopupRtChart() {
@@ -2689,6 +2824,12 @@ async function queryPopupHistory() {
     const resp = await authFetch(API.query, {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
     });
+    // 必须检查 resp.ok：护栏超限返回 400（detail 含精确行数提示），
+    // 不检查会把错误体当成功解析成空 series → 误报"0 个数据点"（2026-12-03 修复）
+    if (!resp.ok) {
+      const d = await resp.json().catch(() => ({}));
+      throw new Error(d.detail || ('接口返回 ' + resp.status));
+    }
     const data = await resp.json();
     popupHistData = data;  // 保存用于导出
     
@@ -2705,11 +2846,23 @@ async function queryPopupHistory() {
     const unit = pointUnit(popupNode);
     
     const series = data.series || [];
-    // 弹窗历史图用全量原始数据（interval_seconds=0），断点阈值取 60 秒
-    const points = series.length > 0 ? _withGaps(series[0].points || [], 60) : [];
+    // 弹窗历史图用全量原始数据（interval_seconds=0），断点阈值取 60 秒；
+    // 画图降采样（2026-12-03）：199 万点直接喂 Chart.js 冻结主线程几分钟，抽稀到 5 万点内，
+    // 导出 CSV 仍用 popupHistData 全量，精度不受影响。gap 阈值按抽稀步长放大防误判断线。
+    let points = [];
+    let realCount = 0;
+    if (series.length > 0) {
+      const d = _decimateForDraw(series[0].points || [], 50000);
+      points = _withGaps(d.pts, 60 * d.step);
+      realCount = (series[0].points || []).length;
+    }
+    // toast 与统计行显示真实数据量（画图仅为抽稀渲染副本）
+    document.getElementById('popupHistStat').textContent = realCount > 0
+      ? ('实际 ' + realCount.toLocaleString() + ' 点' + (points.length < realCount ? ' · 图形抽稀渲染 ' + points.length.toLocaleString() + ' 点' : ''))
+      : '';
     
     popupHistChart = makeChart(ctx, popupNode, unit, points);
-    toast(`历史查询完成：${points.length} 个数据点`);
+    toast(`历史查询完成：${realCount.toLocaleString()} 个数据点` + (points.length < realCount ? '（图形为抽稀渲染）' : ''));
   } catch (e) {
     toast('历史查询失败: ' + e.message);
   } finally {
@@ -2899,12 +3052,67 @@ function renderSyncPreview(d) {
   }
   syncEl('syncDiff').innerHTML = lines.join('<br>');
 
+  // 未登记仪表前缀：弹区让用户填中文名（已登记类型自动沿用，不打扰）
+  const unreg = (d.diagnostics && d.diagnostics.unregistered_kinds) || [];
+  const kindBox = syncEl('syncKindBox'), kindRows = syncEl('syncKindRows');
+  syncPreview.pendingKinds = unreg.slice();
+  syncPreview.kindNamesSaved = false;
+  if (unreg.length) {
+    kindRows.innerHTML = unreg.map(function (code) {
+      return '<div style="display:flex;align-items:center;gap:8px">' +
+        '<code style="min-width:70px;font-weight:500">' + syncEsc(code) + '</code>' +
+        '<span style="color:var(--text2)">→</span>' +
+        '<input type="text" data-kind-code="' + syncEsc(code) + '" class="sync-kind-input" ' +
+        'placeholder="填中文名，如：运行信号" maxlength="24" ' +
+        'style="flex:1;padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--card);color:var(--text)">' +
+        '</div>';
+    }).join('');
+    kindBox.style.display = '';
+    syncEl('syncKindMsg').textContent = '已有类型自动沿用原中文名，只需给新前缀填一个叫法。';
+  } else {
+    kindBox.style.display = 'none';
+  }
+
   syncEl('syncProjectRow').style.display = isFull ? '' : 'none';
   syncEl('syncReplaceChk').style.display = isFull ? '' : 'none';
   syncEl('syncResult').style.display = '';
   syncSetStep(3);
   syncEl('syncApplyBtn').disabled = hard.length > 0;
   syncEl('syncApplyBtn').textContent = hard.length > 0 ? '存在硬失败，不可写入' : '确认同步 →';
+}
+
+async function saveSyncKindNames() {
+  const inputs = Array.from(document.querySelectorAll('.sync-kind-input'));
+  if (!inputs.length) { toast('当前没有需要命名的新仪表类型'); return; }
+  const labels = {}, missing = [];
+  inputs.forEach(function (el) {
+    const code = el.getAttribute('data-kind-code');
+    const val = (el.value || '').trim();
+    if (!val) missing.push(code); else labels[code] = val;
+  });
+  if (missing.length) {
+    syncEl('syncKindMsg').textContent = '请先填写：' + missing.join('、');
+    toast('还有 ' + missing.length + ' 个类型没填中文名');
+    return;
+  }
+  const btn = syncEl('syncKindSaveBtn');
+  btn.disabled = true;
+  syncEl('syncKindMsg').textContent = '正在保存…';
+  try {
+    const resp = await authFetch(NSYNC_API + '/register-kinds', {
+      method: 'POST', body: JSON.stringify({ kind_labels: labels })
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(typeof data.detail === 'string' ? data.detail : ('HTTP ' + resp.status));
+    syncPreview.kindNamesSaved = true;
+    syncEl('syncKindMsg').textContent = '✓ 已保存并即时生效（' + (data.added || []).length + ' 个新类型），现在可以确认同步';
+    toast('仪表类型中文名已保存');
+  } catch (e) {
+    syncEl('syncKindMsg').textContent = '保存失败：' + e.message;
+    toast('保存命名失败：' + e.message);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 async function applyNodeSync() {
@@ -2939,6 +3147,13 @@ async function applyNodeSync() {
   };
   if (isFull && !payload.project_name) { syncEl('syncErr').textContent = '请填写新项目名'; return; }
   if (isFull && !payload.confirm) { syncEl('syncErr').textContent = '请勾选整包替换二次确认'; return; }
+  // 有新仪表前缀必须先命名，否则看板会显示"YL YL"这类代码重复
+  if (syncPreview.pendingKinds && syncPreview.pendingKinds.length && !syncPreview.kindNamesSaved) {
+    syncEl('syncErr').textContent = '请先给上方 ' + syncPreview.pendingKinds.length + ' 个新仪表类型填中文名并点「保存命名」，再确认同步。';
+    toast('请先给新仪表类型命名');
+    try { syncEl('syncKindBox').scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
+    return;
+  }
   btn.disabled = true;
   btn.textContent = '正在写入…';
   setSyncStatus('正在备份并写入清单…', 'info');
@@ -3235,6 +3450,231 @@ async function downloadReport(jobId, filename) {
   }
 }
 
+// ==================== 电机预测性维护 ====================
+const MOTOR_API = '/api/v1/motor';
+let _motorPreviewId = null;
+
+async function motorFetch(url, options = {}) {
+  const token = getToken();
+  const headers = Object.assign({}, options.headers || {});
+  if (token) headers['Authorization'] = 'Bearer ' + token;
+  if (!(options.body instanceof FormData) && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const resp = await fetch(url, { ...options, headers });
+  if (resp.status === 401) {
+    clearToken();
+    document.getElementById('loginOverlay').classList.remove('hidden');
+    throw new Error('登录已过期，请重新登录');
+  }
+  return resp;
+}
+
+async function motorErr(resp) {
+  let msg = 'HTTP ' + resp.status;
+  try { const d = await resp.json(); msg = d.detail || msg; } catch (e) {}
+  return msg;
+}
+
+function loadMotorStatus() {
+  motorFetch(MOTOR_API + '/status').then(async r => {
+    if (!r.ok) throw new Error(await motorErr(r));
+    return r.json();
+  }).then(d => {
+    const el = document.getElementById('motorStatus');
+    if (el) el.textContent = '当前电机：' + d.count + ' 台 · 配置备份 ' + (d.backups ? d.backups.length : 0) + ' 份';
+  }).catch(e => {
+    const el = document.getElementById('motorStatus');
+    if (el) el.textContent = '电机状态加载失败：' + e.message;
+  });
+}
+
+function openMotorSync() {
+  _motorPreviewId = null;
+  document.getElementById('motorSyncOverlay').style.display = 'flex';
+  document.getElementById('motorPreviewBox').style.display = 'none';
+  document.getElementById('motorConfirmWrap').style.display = 'none';
+  document.getElementById('motorPreviewBtn').style.display = '';
+  document.getElementById('motorApplyBtn').style.display = 'none';
+  document.getElementById('motorFileName').textContent = '未选择文件';
+  document.getElementById('motorPreviewBtn').disabled = true;
+  const f = document.getElementById('motorTableFile');
+  if (f) f.value = '';
+}
+function closeMotorSync() { document.getElementById('motorSyncOverlay').style.display = 'none'; }
+
+function onMotorFileChosen() {
+  const f = document.getElementById('motorTableFile');
+  const name = f && f.files && f.files[0] ? f.files[0].name : '';
+  document.getElementById('motorFileName').textContent = name || '未选择文件';
+  document.getElementById('motorPreviewBtn').disabled = !name;
+  document.getElementById('motorPreviewBox').style.display = 'none';
+  _motorPreviewId = null;
+}
+
+async function previewMotorTable() {
+  const f = document.getElementById('motorTableFile');
+  if (!f || !f.files || !f.files[0]) { toast('请先选择电机测点表'); return; }
+  const btn = document.getElementById('motorPreviewBtn');
+  btn.disabled = true; btn.textContent = '解析中...';
+  try {
+    const fd = new FormData();
+    fd.append('file', f.files[0]);
+    const resp = await motorFetch(MOTOR_API + '/points/preview', { method: 'POST', body: fd });
+    if (!resp.ok) throw new Error(await motorErr(resp));
+    const d = await resp.json();
+    _motorPreviewId = d.preview_id;
+    const bits = ['电机：' + d.old_count + ' 台 → ' + d.new_count + ' 台'];
+    if (d.added && d.added.length) bits.push('新增：' + d.added.join('、'));
+    if (d.removed && d.removed.length) bits.push('删除：' + d.removed.join('、'));
+    if (d.point_changes && d.point_changes.length) {
+      d.point_changes.forEach(c => {
+        bits.push(c.id + ' 测点 +[' + (c.added || []).join(',') + '] -[' + (c.removed || []).join(',') + ']');
+      });
+    }
+    if (!d.has_changes) bits.push('无变化');
+    document.getElementById('motorPreviewText').innerHTML = bits.map(s => esc(s)).join('<br>');
+    document.getElementById('motorPreviewBox').style.display = 'block';
+    document.getElementById('motorConfirmWrap').style.display = (d.removed && d.removed.length >= 3) ? 'block' : 'none';
+    document.getElementById('motorPreviewBtn').style.display = 'none';
+    document.getElementById('motorApplyBtn').style.display = '';
+  } catch (e) {
+    toast('预览失败：' + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = '预览变更';
+  }
+}
+
+async function applyMotorTable() {
+  if (!_motorPreviewId) { toast('预览已过期，请重新上传'); return; }
+  const btn = document.getElementById('motorApplyBtn');
+  btn.disabled = true; btn.textContent = '同步中...';
+  try {
+    const body = {
+      preview_id: _motorPreviewId,
+      confirm_large_drop: !!(document.getElementById('motorConfirmDrop') || {}).checked,
+    };
+    const resp = await motorFetch(MOTOR_API + '/points/apply', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    if (!resp.ok) throw new Error(await motorErr(resp));
+    const d = await resp.json();
+    toast(d.message || '同步成功');
+    closeMotorSync();
+    loadMotorStatus();
+  } catch (e) {
+    toast('同步失败：' + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = '确认同步';
+  }
+}
+
+async function generateMotorReport() {
+  const btn = document.getElementById('motorGenBtn');
+  const prog = document.getElementById('motorReportProgress');
+  btn.disabled = true; btn.textContent = '生成中...';
+  prog.style.display = 'block'; prog.textContent = '正在提交报告任务...';
+  try {
+    const resp = await motorFetch(MOTOR_API + '/health/report', { method: 'POST' });
+    if (!resp.ok) throw new Error(await motorErr(resp));
+    const d = await resp.json();
+    const jobId = d.job_id;
+    prog.textContent = '报告生成中，正在扫描历史数据（10 台电机）...';
+    const timer = setInterval(async () => {
+      try {
+        const r = await motorFetch(MOTOR_API + '/health/report/' + jobId);
+        if (!r.ok) throw new Error(await motorErr(r));
+        const st = await r.json();
+        if (st.status === 'done') {
+          clearInterval(timer);
+          btn.disabled = false; btn.textContent = '⚡ 生成健康度报告';
+          prog.textContent = '✓ ' + (st.message || '报告已生成');
+          toast('报告已生成：' + st.filename);
+          openMotorReports();
+        } else if (st.status === 'error') {
+          clearInterval(timer);
+          btn.disabled = false; btn.textContent = '⚡ 生成健康度报告';
+          prog.textContent = '✗ ' + (st.error || '生成失败');
+          toast('生成失败：' + (st.error || ''));
+        } else {
+          prog.textContent = st.message || '报告生成中...';
+        }
+      } catch (e) {
+        clearInterval(timer);
+        btn.disabled = false; btn.textContent = '⚡ 生成健康度报告';
+        prog.textContent = '查询状态失败：' + e.message;
+      }
+    }, 1500);
+  } catch (e) {
+    btn.disabled = false; btn.textContent = '⚡ 生成健康度报告';
+    prog.textContent = '提交失败：' + e.message;
+    toast('提交失败：' + e.message);
+  }
+}
+
+function openMotorReports() {
+  document.getElementById('motorReportsOverlay').style.display = 'flex';
+  loadMotorReports();
+}
+function closeMotorReports() { document.getElementById('motorReportsOverlay').style.display = 'none'; }
+
+async function loadMotorReports() {
+  const box = document.getElementById('motorReportList');
+  box.textContent = '加载中...';
+  try {
+    const resp = await motorFetch(MOTOR_API + '/health/reports');
+    if (!resp.ok) throw new Error(await motorErr(resp));
+    const d = await resp.json();
+    if (!d.reports || !d.reports.length) {
+      box.innerHTML = '<div style="padding:20px;text-align:center">暂无报告，请先点「生成健康度报告」</div>';
+      return;
+    }
+    let html = '<div style="max-height:56vh;overflow:auto">';
+    d.reports.forEach(r => {
+      const viewUrl = MOTOR_API + '/health/reports/' + encodeURIComponent(r.filename) + '/view';
+      const dlUrl = MOTOR_API + '/health/reports/' + encodeURIComponent(r.filename) + '/download';
+      html += '<div style="display:flex;align-items:center;gap:10px;padding:10px 6px;border-bottom:1px solid var(--border)">'
+        + '<div style="flex:1;min-width:0"><div style="font-size:12px;color:var(--text);overflow:hidden;text-overflow:ellipsis">'
+        + esc(r.filename) + '</div><div style="font-size:11px;color:var(--text2);margin-top:3px">'
+        + r.mtime + ' · ' + (r.size / 1024).toFixed(0) + ' KB</div></div>'
+        + '<button class="btn btn-outline" onclick="viewMotorReport(\'' + encodeURIComponent(r.filename) + '\')" title="在新标签打开报告">打开</button>'
+        + '<button class="btn btn-outline" onclick="downloadMotorReport(\'' + encodeURIComponent(r.filename) + '\')" title="下载到电脑">下载</button>'
+        + '</div>';
+    });
+    html += '</div>';
+    box.innerHTML = html;
+  } catch (e) {
+    box.innerHTML = '<div style="padding:20px;color:var(--red)">加载失败：' + esc(e.message) + '</div>';
+  }
+}
+
+function authUrl(url) {
+  const token = getToken();
+  return token ? url + (url.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token) : url;
+}
+
+function viewMotorReport(filename) {
+  window.open(authUrl(MOTOR_API + '/health/reports/' + filename + '/view'), '_blank');
+}
+
+async function downloadMotorReport(filename) {
+  try {
+    const resp = await motorFetch(MOTOR_API + '/health/reports/' + filename + '/download');
+    if (!resp.ok) throw new Error(await motorErr(resp));
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = decodeURIComponent(filename);
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    toast('报告已下载');
+  } catch (e) {
+    toast('下载失败：' + e.message);
+  }
+}
+
+loadMotorStatus();
 initReportControls();
 </script>
 </body>

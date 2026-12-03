@@ -1,57 +1,175 @@
 {
   "_readme": "换厂/新项目只需改本文件。列描述（表头）是唯一的语义入口；后缀只用于诊断提示，绝不参与任何逻辑判定。",
   "version": 1,
-
   "column_roles": {
     "_note": "按 priority 顺序对表头做词表包含匹配，命中即定角色；同一角色命中多列取最左列并在预览告警。认不出 pv 列时硬失败，禁止回退固定列号。desc（仪表描述）仅作看板展示与描述搜索的元信息，不参与订阅。",
-    "priority": ["ignore", "err", "unit", "desc", "pv"],
-    "ignore": ["序号", "编号", "备注", "No", "NO", "Index", "Remark", "联锁", "联锁信号", "联锁状态", "Interlock"],
-    "err": ["故障", "报警", "异常", "Alarm", "Fault", "ERR"],
-    "unit": ["单位", "工程单位", "Unit", "EngUnit"],
-    "desc": ["描述", "说明", "Description", "Desc"],
-    "pv": ["实时值", "测量值", "位号", "点位", "仪表实时值", "Tag", "Point", "PV"]
+    "priority": [
+      "ignore",
+      "err",
+      "unit",
+      "desc",
+      "pv"
+    ],
+    "ignore": [
+      "序号",
+      "编号",
+      "备注",
+      "No",
+      "NO",
+      "Index",
+      "Remark",
+      "联锁",
+      "联锁信号",
+      "联锁状态",
+      "Interlock"
+    ],
+    "err": [
+      "故障",
+      "报警",
+      "异常",
+      "Alarm",
+      "Fault",
+      "ERR"
+    ],
+    "unit": [
+      "单位",
+      "工程单位",
+      "Unit",
+      "EngUnit"
+    ],
+    "desc": [
+      "描述",
+      "说明",
+      "Description",
+      "Desc"
+    ],
+    "pv": [
+      "实时值",
+      "测量值",
+      "位号",
+      "点位",
+      "仪表实时值",
+      "Tag",
+      "Point",
+      "PV"
+    ]
   },
-
   "_interlock_note": "联锁不属于故障，明确归入 ignore：既不计入故障统计，也不订阅、不进 ERR_NODES。若新厂需要采联锁信号，另开角色并单独实现，不得塞进 err。",
-
   "instrument_types": {
     "_note": "一个中文标签可对应多个前缀（旧厂 TIT / 新厂 TI 都归温度）。kind 由 kind_separator 切出第一段；未登记前缀在预览中告警，前端仍以 code 显示。",
-    "温度": ["TIT", "TI", "TIC", "TRC", "TZT", "TT"],
-    "流量": ["FIT", "FI", "FIQ", "FT"],
-    "压力": ["PIT", "PI", "PT", "PZT"],
-    "液位": ["LIT", "LI", "LT"],
-    "转速": ["ZZT", "SI", "ST"],
-    "电流": ["IIAS", "AI", "IT"],
-    "振动": ["VT", "VIT", "VBT", "VM"],
-    "频率": ["FREQ", "HZ", "FQI"],
-    "分析仪": ["AIT", "AI", "AT"],
-    "阀位反馈": ["GSH", "ZI", "ZT"],
-    "重量": ["WIT", "WT"],
-    "其他": []
+    "温度": [
+      "TIT",
+      "TI",
+      "TIC",
+      "TRC",
+      "TZT",
+      "TT"
+    ],
+    "流量": [
+      "FIT",
+      "FI",
+      "FIQ",
+      "FT"
+    ],
+    "压力": [
+      "PIT",
+      "PI",
+      "PT",
+      "PZT"
+    ],
+    "液位": [
+      "LIT",
+      "LI",
+      "LT"
+    ],
+    "转速": [
+      "ZZT",
+      "SI",
+      "ST"
+    ],
+    "电流": [
+      "IIAS",
+      "AI",
+      "IT"
+    ],
+    "振动": [
+      "VT",
+      "VIT",
+      "VBT",
+      "VM"
+    ],
+    "频率": [
+      "FREQ",
+      "HZ",
+      "FQI"
+    ],
+    "分析仪": [
+      "AIT",
+      "AI",
+      "AT"
+    ],
+    "阀位反馈": [
+      "GSH",
+      "ZI",
+      "ZT"
+    ],
+    "重量": [
+      "WIT",
+      "WT"
+    ],
+    "其他": [],
+    "运行信号": [
+      "YL"
+    ],
+    "电机故障信号": [
+      "YA"
+    ]
   },
   "kind_separator": "_",
   "kind_separator_fallback": "prefix_letters",
-
   "ns": "ns=1;s=",
-
   "suffix_hints": {
     "_note": "仅用于预览诊断提示『新清单出现未登记后缀，请确认是新厂命名』，不参与 PV/ERR 判定、单位回退或订阅逻辑。",
-    "pv": [".PV", ".VALUE", ".MEAS", ".OUT", ".ACT"],
-    "err": [".ERR", ".ALM", ".FAIL", ".BAD"]
+    "pv": [
+      ".PV",
+      ".VALUE",
+      ".MEAS",
+      ".OUT",
+      ".ACT"
+    ],
+    "err": [
+      ".ERR",
+      ".ALM",
+      ".FAIL",
+      ".BAD"
+    ]
   },
-
   "fault_semantics": {
     "_note": "故障信号『激活值』列表：ERR 读数归一化后命中任一即判故障。新厂若 1=正常 / 0=故障，把列表改成 [0, false, '0'] 即可，无需改代码。空值/unknown 一律不判故障，避免误红。",
-    "active_values": [1, true, "1", "True", "TRUE", "Fault", "BAD"],
+    "active_values": [
+      1,
+      true,
+      "1",
+      "True",
+      "TRUE",
+      "Fault",
+      "BAD"
+    ],
     "quality_good": "Good",
     "normal_label": "Good",
     "fault_label": "Bad"
   },
-
   "sheet_name": {
     "max_len": 31,
-    "illegal_chars": ["[", "]", ":", "*", "?", "/", "\\"]
+    "illegal_chars": [
+      "[",
+      "]",
+      ":",
+      "*",
+      "?",
+      "/",
+      "\\"
+    ]
   },
-
   "node_id_pattern": "^[A-Za-z0-9_]+\\.[A-Za-z0-9_]+$"
 }

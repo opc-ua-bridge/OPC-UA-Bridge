@@ -44,9 +44,11 @@ KIND_MAP: Dict[str, Tuple[str, str, List[str]]] = {
     "频率": ("frequency", "Hz", ["FREQ", "HZ", "FQI"]),
     "振动": ("vibration", "mm/s", ["VT", "VIT", "VBT"]),
     "温度": ("temperature", "℃", ["TIT", "TI", "TIC", "TRC"]),
+    # 运行信号：0=停 1=启，用于电机启停次数统计；无单位（开关量）
+    "运行信号": ("run", "", ["YL"]),
 }
 # 表头识别仍保留“转速”，兼容旧表；展示名按现场语义修正：ZZT_* 是搅拌转速，不是电机轴转速。
-DISPLAY_LABELS: Dict[str, str] = {"speed": "搅拌转速"}
+DISPLAY_LABELS: Dict[str, str] = {"speed": "搅拌转速", "run": "运行信号"}
 # 反查：code -> (展示名, 单位)
 CODE_TO_LABEL = {v[0]: (DISPLAY_LABELS.get(v[0], k), v[1]) for k, v in KIND_MAP.items()}
 
@@ -275,6 +277,8 @@ def read_table(table_path: Path, rules: Dict[str, Any]) -> Dict[str, Any]:
             ) + err_suffix
         speed = points.get("speed")
         item["speed_short_name"] = speed["short_name"] if speed else ""
+        run_sig = points.get("run")
+        item["run_short_name"] = run_sig["short_name"] if run_sig else ""
         item["points"] = points
         item["has_current"] = "current" in points
 
