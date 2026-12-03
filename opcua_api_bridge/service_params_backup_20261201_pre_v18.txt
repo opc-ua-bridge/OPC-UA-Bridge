@@ -1,0 +1,22 @@
+备份时间：2026-12-01 13:30 (GMT+8)
+用途：切换 OPCUABridge 服务从 main_v1_7 到 main_v1_8 前的回滚基线
+服务名：OPCUABridge
+启动类型：Automatic
+状态（备份时）：Running
+
+[Parameters]
+Application     = D:/opcua_venv/Scripts/python.exe
+AppParameters   = -m uvicorn src.api.main_v1_7:app --host 0.0.0.0 --port 8000
+AppDirectory    = C:\Users\Administrator\WorkBuddy\2026-05-21-10-09-10\OPC-UA-Bridge\opcua_api_bridge
+AppStdout       = C:\Users\Administrator\WorkBuddy\2026-05-21-10-09-10\OPC-UA-Bridge\opcua_api_bridge\logs\bridge_stdout.log
+AppStderr       = C:\Users\Administrator\WorkBuddy\2026-05-21-10-09-10\OPC-UA-Bridge\opcua_api_bridge\logs\bridge_stderr.log
+AppRotateBytes  = 104857600
+AppRotateFiles  = 1
+AppRotateOnline = 1
+AppRestartDelay = 60000
+
+[Description]
+OPC UA REST API Bridge (V1.7 / 0.0.0.0:8000)
+
+回滚方法：以管理员身份运行
+  powershell -ExecutionPolicy Bypass -File .\switch_service_version.ps1 -TargetVersion v1_7

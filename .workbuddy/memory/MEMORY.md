@@ -37,18 +37,13 @@
 |---|---|
 | 报表时间戳 | 精确到秒（`YYYY-MM-DD HH:MM:SS`），不要毫秒/微秒 |
 | 报表数值 | 浮点保留 2 位（`round(v, 2)`） |
-| 表头单位 | 列头写 `列名 (单位)`，**数据格只放纯数值**，不在数据格叠加单位 |
 | 节点显示 | 只显示位号（去掉 `ns=1;s=`），如 `FIT_05R201F01.PV` |
-| 交付前自检 | 完成后先验证核心功能正常再交付 |
 | 先想后做 | 大操作前评估影响范围，列出受影响的依赖和服务 |
 | 遇错先查 | 库兼容报错先查 GitHub Issues / 官方文档 |
-| 软件安装 | 默认装 D 盘 |
 | 新增节点预热 | 新加入 `config.py` 的节点须经 API 预热，否则 SQLite 无数据 |
-| git push | 由用户手动触发；说"推送"时推全部有用内容（代码 + 记忆 + 日志），**不含生成的报告** |
-| 记忆同步 | 写完每日日志**必须**同步更新 `MEMORY.md` |
 | Dashboard 测试 | 改页面后用 `?test` 参数模拟边界（如 ERR=1），验完删测试代码 |
-| 简单验证用户自测 | 不主动写 vm/Node 模拟脚本自证，用户浏览器实测更快；只做语法/静态自检。**用户反馈问题后**才写脚本定位 |
-| 成功版本冻结 | 用户说"成功/测试成功"即冻结当前版本；后续改动**必须复制新版本**再动，禁止原地改 |
+
+> 表头单位、git push 范围、交付前自检、成功版本冻结（复制新版再改）、简单验证不写模拟脚本、记忆同步等规则已在跨项目长期记忆中，此处不重复。
 
 ---
 
@@ -259,34 +254,18 @@ TIT 温度 / FIT 流量 / PIT 压力 / IIAS 电流 / LIT 液位 / AIT 分析仪 
 - **停机缓存冻结三层**：L1 前端 `mhMotorStopped` 跳过 `loadMotorHealth()` / L2 后端双重检测 / L3 模块级 `_mh_cache`
 - 报告 HTML **内嵌 Chart.js，不依赖外部 CDN**（cdn.jsdelivr.net 国内被墙）
 
-**算法坑（改这套前必读）**：
-
-| 坑 | 解法 |
-|---|---|
-| EWMA λ=0.15 只记 ~20 点，终点值过度敏感 | 评分改用**分析中位数**代替终点值；稳态提取必须覆盖启动爬升过渡 |
-| DI 好方向趋势也扣分 | 融合时必须加 `is_bad_direction` 判断 |
-| 自相关趋势强度虚高 | 分母用 `max(均值, 首窗, 0.005)` 防零分母爆炸 |
-| 样本熵采样偏差 + O(n²×m) 极慢 | 均匀采样覆盖整窗；排序+滑窗降为 `O(n log n + n×w)`（实测 7x 加速） |
-| 异常点 2σ 误报率高（正态约 5%） | 改 **3σ**（约 0.3%） |
-| 有符号特征方向判断错 | 偏度/自相关用 `abs_up_bad` / `abs_down_bad` 基于绝对值变化 |
-| 趋势强度阈值一刀切 | **分特征设闸**：先过绝对变化门槛，再过百分比 |
-| 版本描述过时 | 改版本/架构必须同步 `REPORT_HTML` 模板头部 |
+**算法坑（改这套前必读）**：EWMA λ=0.15 只记 ~20 点终点过度敏感 → 评分改用**分析中位数**、稳态提取必须覆盖启动爬升；DI 好方向趋势也扣分 → 融合加 `is_bad_direction`；自相关分母用 `max(均值, 首窗, 0.005)` 防零爆炸；样本熵均匀采样 + 排序滑窗降为 `O(n log n + n×w)`（实测 7x 加速）；异常点 2σ 误报高 → 改 **3σ**；偏度/自相关方向用 `abs_up_bad`/`abs_down_bad` 基于绝对值变化；趋势阈值**分特征设闸**（先过绝对变化门槛再过百分比）；改版本/架构必须同步 `REPORT_HTML` 模板头部。
 
 ---
 
 ## 7. 账号与鉴权
 
-| 项 | 值 |
-|---|---|
-| 账号库 | `data/users.db`，与 history.db 隔离 |
-| 表结构 | `username / password_hash(scrypt) / role(admin\|viewer) / display_name / totp_secret / active / must_change_pw / created_at / last_login_at` |
-| 密码 | `hashlib.scrypt`（n=2^14, r=8, p=1, dklen=32, 随机盐），约 110ms，零第三方依赖。**不用 passlib[bcrypt]**（72 字节截断坑） |
-| JWT | HS256；`settings.py` 默认 30 分钟，**`.env` 覆盖为 480 分钟（8 小时）** |
-| 首个管理员 | `.env` 的 `DASHBOARD_USERNAME/PASSWORD` **仅在 users 表为空时**使用，之后彻底失效 |
-| 权限 | 普通用户与管理员完全一致，**唯一区别是进不了「用户管理」**。保护规则：不能删自己/禁用自己，至少留 1 个管理员 |
-| 令牌失效 | `get_current_user` 必须查库（`_user_state_cached()` 10s TTL），否则被删/停用账号的旧令牌还能刷 8 小时数据 |
-| TOTP | 按账号单独绑定；**刻意不加密存储**（用 SECRET_KEY 派生会导致轮换时全员静默失效）。代价：users.db 须与 `.env` 同级保护 |
-| reporter 账号 | **不能绑 TOTP**（无人输码）；需单开不绑口令的 viewer |
+- 账号库 `data/users.db`（与 history.db 隔离）；表：`username / password_hash(scrypt) / role(admin|viewer) / display_name / totp_secret / active / must_change_pw / created_at / last_login_at`
+- 密码 `hashlib.scrypt`（n=2^14, r=8, p=1, dklen=32, 随机盐，约 110ms，零第三方依赖）；**不用 passlib[bcrypt]**（72 字节截断坑）
+- JWT HS256；`settings.py` 默认 30 分钟，**`.env` 覆盖为 480 分钟（8 小时）**；首个管理员 `.env` 的 `DASHBOARD_USERNAME/PASSWORD` **仅在 users 表为空时**生效，之后彻底失效
+- 权限：普通用户与管理员完全一致，**唯一区别是进不了「用户管理」**；保护规则：不能删/禁用自己，至少留 1 个管理员
+- 令牌失效：`get_current_user` 必须查库（`_user_state_cached()` 10s TTL），否则被删/停用账号的旧令牌还能刷 8 小时数据
+- TOTP 按账号单独绑定，**刻意不加密存储**（用 SECRET_KEY 派生会导致轮换时全员静默失效），users.db 须与 `.env` 同级保护；reporter 账号**不能绑 TOTP**，需单开不绑口令的 viewer
 
 前端注意：内联 `onclick` 传账号名**不能用 HTML 实体转义**（会还原成 `'` 截断属性），用白名单 `jsName()` 只留 `[A-Za-z0-9_.-]`；显示用 `esc()`。改完 try 块必须 `py_compile`。
 
@@ -323,43 +302,21 @@ TIT 温度 / FIT 流量 / PIT 压力 / IIAS 电流 / LIT 液位 / AIT 分析仪 
 
 | 路径 | 实测 |
 |---|---|
-| `http://localhost:8000/dashboard`（本机） | ✅ 200 |
-| `https://<域名>`（Serve 反代 → `localhost:8000`） | ✅ 200 |
-| `http://<IP>:8000`（裸 IP 直连） | ❌ 000（仅监听 127.0.0.1） |
+| `http://localhost:8000/dashboard` | ✅ 200 |
+| `https://<域名>`（Serve 反代 → localhost:8000） | ✅ 200 |
+| `http://<IP>:8000` 裸 IP | ❌ 000 —— **配置结果非故障**（10-15 加固改 `--host 127.0.0.1` + 移除防火墙 8000 入站规则，两道口子都关了） |
 
-**外网裸 IP 连不上是配置结果，不是故障**：2026-10-15「登录安全加固」把 `--host 0.0.0.0` 改为 `127.0.0.1`，同时**移除防火墙 `OPC UABridge-8000` 入站规则**（2026-10-23 复查确认不存在）。两道口子都已关闭。
+恢复三选一（均需 `nssm restart OPCUABridge`，中断采集 30~60s）：① 域名（零改动推荐）② 改回 `--host 0.0.0.0` + `netsh advfirewall` 重加规则 ③ `--host <IP>`（有开机顺序风险：Tailscale 晚于服务就绪 → 绑定失败）。
 
-恢复路径三选一（任一都需 `nssm restart OPCUABridge`，中断采集 30~60s）：
-1. **改用域名**（零改动、推荐）：`https://<域名>/dashboard`
-2. **恢复直连**：改回 `--host 0.0.0.0` + `netsh advfirewall firewall add rule name="OPC UABridge-8000" dir=in action=allow protocol=TCP localport=8000`
-3. **只绑 Tailscale IP**：`--host <IP>`，但有开机顺序风险（Tailscale 晚于服务就绪 → uvicorn 绑定不存在的网卡 → 采集中断）
+**无人值守加固（2026-10-22 完成，v1.102.4）**：unattended ✅ / 密钥不过期 ✅ / 崩溃拉起（60s→5min→10min 阶梯，`FailureActionsOnNonCrashFailures=1`，实测强杀 62s 拉起）✅ / 自动更新 `Apply=false` ✅ / 托盘自启改名 `.lnk.bak` ✅。
 
-**已完成加固（2026-10-22）**：unattended ✅ / 密钥 Disable expiry ✅ / 崩溃拉起（1次→60s、2次→5min、3次→10min，`FailureActionsOnNonCrashFailures=1`，实测强杀后 62 秒拉起）✅ / 自动更新仅关安装保检查 `Apply=false` ✅ / 托盘自启改名 `.lnk.bak` ✅（版本 1.102.4）
+**服务恢复配置唯一路径**：`sc.exe failure` / `Add-Type` / WMI 均被拦或缺字段，**只能直接写注册表** `HKLM\...\Services\Tailscale`：`FailureActions`(REG_BINARY) + `FailureActionsOnNonCrashFailures`(DWORD=1)。布局：`0x00` 重置周期 / `0x0C` 动作数 N / `0x10` 固定 `0x14` / 之后每项 8 字节 `Type(DWORD,1=重启)+DelayMs(DWORD)`，总长 `20+N×8`，写完**必须重启服务**。验证陷阱：WMI 的 `FailureActions` **永远返回空**（provider 缺陷），只能真杀一次进程验证。
 
-**Tailscale 配置踩坑**：`sc.exe failure` 与 `Add-Type` 被安全策略拦截，WMI `Win32_Service` 无 `ChangeServiceConfig2` —— **唯一路径是直接写注册表** `HKLM\...\Services\Tailscale`：`FailureActions`(REG_BINARY) + `FailureActionsOnNonCrashFailures`(DWORD=1)。布局：`0x00` 重置周期 / `0x0C` 动作数 N / `0x10` 固定 `0x14` / `0x14` 起每项 8 字节 `Type(DWORD)+DelayMs(DWORD)`（Type 1=重启），总长 `20+N×8`，写完**必须重启服务**。验证陷阱：`Get-CimInstance Win32_Service` 的 `FailureActions` **永远返回空**（WMI provider 已知缺陷），**只能真杀一次进程来验证**。
+**托盘认知**：`tailscaled.exe`（后台，联网全靠它）与 `tailscale-ipn.exe`（托盘 GUI）是两个独立程序；托盘 Quit ≠ 断网，真断网只有 `tailscale down`。**▲ 本机严禁 `tailscale logout`**：吊销节点密钥并移出 tailnet，重入需交互认证，无人值守下 = **永久失联**。
 
-**托盘认知**：`tailscaled.exe`（后台服务，联网全靠它）与 `tailscale-ipn.exe`（托盘 GUI）是**两个独立程序**。托盘 Quit 只关控制面板 ≠ 断网；真断网只有 `tailscale down`。
+**防卸载守护（2026-10-23 建立，"静默装回"未实弹演练）**：计划任务 `TailscaleGuard`（SYSTEM 最高权限，开机后 1 分钟起每 2 分钟，`MultipleInstances=IgnoreNew`）；目录 `C:\ProgramData\TailscaleGuard\`（ACL 仅 SYSTEM+Administrators，因备份含私钥）存 `tailscale_guard.ps1` + 缓存安装包(1.102.4) + `server-state.conf.bak`（含节点密钥）+ 心跳。判定：服务/文件缺失 ⇒ 静默装回（装→停→覆盖 conf→启动 ⇒ 免重登，再补 `set --unattended` + `set --auto-update=false`，重装会重置偏好）；服务停⇒拉起；`BackendState=Stopped`⇒`up`；`NeedsLogin`⇒**只告警不动作**。脚本约束：只用 cmdlet（COM/Add-Type 被拦），**必须 UTF-8 BOM**。健康时只写每小时心跳。手动验证 `-CheckOnly`（0=健康 2=需修复 1=失败）。明确不加 ACL 减速带（MsiExec 可能跑在 SYSTEM 上下文拦不住，失败回滚易留半残态）；管理员可删任务/目录 = 保护空白。
 
-> **▲ 本机严禁 `tailscale logout`**：吊销节点密钥并移出 tailnet，重入需交互认证。本机无人值守 ⇒ logout 且人在外面 = **永久失联**。
-
-**防卸载守护（2026-10-23 建立，未做实弹演练）**
-
-| 项 | 内容 |
-|---|---|
-| 目录 | `C:\ProgramData\TailscaleGuard\`（ACL 仅 `SYSTEM` + `Administrators`，因备份含私钥） |
-| 组件 | `tailscale_guard.ps1` / 缓存安装包 `tailscale-setup-full-1.102.4.exe`(1.3MB) / `server-state.conf.bak`(3.1KB，含节点密钥) / `guard.log` / `last_heartbeat.txt` |
-| 任务 | `TailscaleGuard`：SYSTEM + 最高权限，开机后 1 分钟触发一次，之后每 2 分钟；`MultipleInstances=IgnoreNew` |
-| 判定 | 服务或程序文件缺失 ⇒ 静默装回；服务停 ⇒ 拉起；`BackendState=Stopped` ⇒ 自动 `up`；`NeedsLogin` ⇒ **只告警不动作**（避免死循环） |
-| 重装顺序 | 装 → 停服务 → 覆盖 `server-state.conf` → 启动 ⇒ **免重新登录**；再补 `set --unattended` + `set --auto-update=false`（重装会重置偏好） |
-| 日志策略 | 健康时每 2 分钟不写日志，只每小时一条 `[心跳]`；`last_heartbeat.txt` 是"守护任务还活着"的证据 |
-| 手动验证 | `powershell -NoProfile -ExecutionPolicy Bypass -File ...\tailscale_guard.ps1 -CheckOnly`（只读，退出码 0=健康 2=需修复 1=失败） |
-| 脚本约束 | 只用 cmdlet，**不用 COM / 不用 Add-Type**（本机都被拦）；必须存为 **UTF-8 BOM**，否则 PS5.1 按 ANSI 读中文乱码 |
-
-- ⚠️ **"静默装回"未验证**：用户选择暂不演练，`/install /quiet /norestart` 在 SYSTEM 下能否成功、退出码是否 0，均未实测。演练必须在能物理接触机器时做。
-- **明确不加 ACL 减速带**：两个卸载入口中 `MsiExec /X` 可能运行在 SYSTEM/TrustedInstaller 上下文，deny `Administrators` 拦不住；且失败回滚易留"半残"状态（MSI 认为已卸载、文件还在），比干净卸载后自动装回更糟。
-- **保护本身的空白**：管理员可删掉任务或目录，Windows 上无绝对防护。
-
-**网络环境**：默认出口落在 **WLAN（手机热点）**，最脆弱环节是"手机是否在场"。有线网卡推测是隔离工业网，**不要擅自改 InterfaceMetric**（可能改 OPC 采集路由）。**不同热点国际出站差异巨大**：某热点 DERP 拨不通 → Tailscale 呈"在线但访问不了"假象且 GitHub 同时失效（同一根因）。切热点后先验：`curl -4 -s -o /dev/null -w "%{http_code}" --max-time 10 --noproxy '*' https://github.com` → 200 正常 / 000 该热点限国际出站，**换热点，别调 Tailscale**。验证"未登录可用"用**注销**（sign out），不要重启。
+**网络环境**：默认出口落在 **WLAN（手机热点）**，最脆弱环节是"手机是否在场"。有线网卡推测是隔离工业网，**不要擅自改 InterfaceMetric**（可能改 OPC 采集路由）。热点国际出站差异巨大：DERP 拨不通 + GitHub 同时失效 = 同根因，先 `curl -4 --noproxy '*'` 测 github.com（200 正常 / 000 该热点限国际出站，**换热点别调 Tailscale**）。验证"未登录可用"用**注销**不要重启。
 
 ---
 
@@ -403,27 +360,19 @@ TIT 温度 / FIT 流量 / PIT 压力 / IIAS 电流 / LIT 液位 / AIT 分析仪 
 | 启动顺序 | `add_nodes()` 必须在 `start()` 之前；订阅发生在 `_connect_opc()` |
 | AccessLevel 不可信 | AL=3 的位号照样写不了，只能判断"是否在授权名单" |
 
-### 10.2 重连策略优化（2026-10-21 生效，2026-10-22 验证）
+### 10.2 重连策略优化（2026-10-21 生效）
 
-**改动**：`PUSH_TIMEOUT` 300→120s；固定 `PUSH_FAIL_BACKOFF=500` 改为阶梯 (20,60,180,500) 且成功清零；Session 满从立即 `os._exit(2)` 改为软退避重试 2 次。
+**改动**：`PUSH_TIMEOUT` 300→120s；固定 `PUSH_FAIL_BACKOFF=500` 改为阶梯 (20,60,180,500) 且成功清零；Session 满从立即 `os._exit(2)` 改为软退避重试 2 次。首验样本 10-21 17:14：端到端 131s vs 旧逻辑约 811s = **6.2 倍**；退避段 500s→20s = **25 倍**。真实断链频次：9 天 13 次（平均 1.4 次/天）——**判断"值不值得优化"先查 `bridge_stdout.log` 里 `push_timeout` 真实频次，别凭印象**。
 
-**验证样本**（10-21 17:14，策略生效后 14 分钟撞上真实断链）：`09:12:34 alive_probe_failed×1` → `09:13:34 ×2`（120s 容错内未误判）→ `09:14:25 push_timeout age=120 retry_after=20` → `09:14:45 opc_connected 309节点`（退避段实测 20s）→ `09:15:34 recovered`。端到端 131 秒 vs 旧逻辑约 811 秒 = **6.2 倍**；退避段 500s→20s = **25 倍**。
+**2026-10-23 修掉两处退避失效（重要，别再回退）**：
+1. **阶梯从未生效**：`_push_fail_streak` 原来在"TCP 连接成功"就清零，而典型故障是"**连得上但数据不来**"（服务器卡死/订阅失效）⇒ streak 恒为 1 ⇒ 退避永远 20s，`20/60/180/500` 上线后一次没走过第二档。修法：清零点移到 `_SubHandler.datachange_notification`（唯一清零点）。
+2. **网络不可达固定 30s 且不递增**：改为前 3 次 30s + (60,120,300) 递增。日志新增 `streak` 字段即新代码标志。
 
-**真实断链频次（推翻"服务器很少重启"的假设）**：9 天 13 次，平均 1.4 次/天，典型恢复 **500.1s**（旧逻辑固定退避），最长一次 2846.3s（疑似进了 `CONNECT_FAIL_BACKOFF`）。
-> 日后凡判断"值不值得优化"，**先查 `bridge_stdout.log` 里 `push_timeout` 的真实频次，别凭印象**。
+**方法论**：看到"重连间隔不递增"先查 `streak`；`streak` 恒为 1 不是运气差，是**清零点选错语义**（"连上"≠"数据通了"）。
 
-**2026-10-22～23 观测**：3 次断链，2 次 20.0s（首探命中），1 次 501.0s（Session 满 → 软退避 120s+300s 耗尽 → exit(2) → NSSM 60s 拉起）。`session_full_retry` 2 次、`session_full_fatal` 1 次 —— 软化分支已实战，但 Session 回收慢（>7 分钟）仍是服务端遗留问题。
+**观测结论（10-22 ~ 11-19）**：20s 首探档多次纯正命中（新策略生效样本）。**`~500s 名义值` 多次实为 Session 满 fatal 路径**（软退避 120s+300s 耗尽 → exit(2) → NSSM 60s 拉起 ≈ 501s），数值巧合落 500s 区间，**判读前必查日志确认是否 fatal→NSSM 重启**。服务器 Session 释放慢（>120+300s 窗口，也超 session_timeout 600s 预期）是复发根因（11-10/11-12/11-17/11-18 连续出现），**需 DCS 侧排查**。10-23 15:31~17:24 曾 5 次网络不可达断链（最长 1385.6s，均未触发 CONNECT_FAIL_BACKOFF）；11-14 10:17 起 3 天服务器不可达（11-17 11:15 恢复）。
 
-**2026-10-23 修掉两处退避失效（重要，别再回退）**
-
-1. **阶梯从未生效**：`_push_fail_streak` 原来在"TCP 连接成功"就清零。而典型故障是"**连得上但数据不来**"（服务器卡死/订阅失效），每次都算成功 ⇒ `streak` 恒为 1 ⇒ 退避永远 20s，`20/60/180/500` **自 10-21 上线起一次都没走过第二档**。修法：清零点移到 `_SubHandler.datachange_notification`，这是现在唯一清零点。
-2. **网络不可达固定 30s 且不参与阶梯**：日志累计 306 次（10-09 起）。改为前 3 次 30s + (60,120,300) 递增。
-
-**实测证据**（重启后）：`retry_after` 序列 `30/30/30/60/120`，`streak` 1→5；日志新增 `streak` 字段本身就是新代码标志（旧代码没有）。**但推送超时那侧仍未实战验证**——当时故障停在网络层，根本没走到 `push_timeout` 分支。
-
-**方法论**：看到"重连间隔不递增"，先查 `streak`；`streak` 恒为 1 不是运气差，是**清零点选错了语义**（"连上"≠"数据通了"）。
-
-**2026-10-29～11-10 观测**：10-23 15:31~17:24 曾有 5 次网络不可达断链（1385.6s 最长，均未触发 CONNECT_FAIL_BACKOFF）；此后至 11-08 无运行中断链。2026-11-08 14:56:49 进程全新启动，启动期网络不可达阶梯 30/30/30/60/120/300×3 与设计一致，15:16:25 连通（1175s）。Session 满区间 0/0。**脚本盲区**：`reconnect_watch.py` 只统计运行中断链（需 opc_disconnect/alive_probe_failed/push_timeout 起始标记），**进程启动期的网络不可达循环不计入**，且水位会推进过这些事件——评估「无事件」结论时必须手工 grep `opc_network_unreachable|opc_connected` 复核。另：11-01 08:13 ~ 11-08 14:56 日志完全空白约 7.3 天，疑似机器关机/停机（待确认是否计划内）。
+**脚本盲区（reconnect_watch.py，每次巡检必补手工复核）**：① 只统计运行中断链（需 opc_disconnect/alive_probe_failed/push_timeout 起始标记），**进程启动期 `startup→unreachable` 循环不计入**；② 跨停机窗口的事件把停机时长算进恢复耗时（如 11-12 名义 91474s，真实仅 30.1s）；③ 水位 last_ts 是"最后一条事件时间"而非报告时刻。**脚本报"无事件"≠ 链路健康：必须手工 grep 日志尾部 + 查 /health**（/health 是正确路径；/api/v1/health、/api/v1/status 均 404）。另：11-01~11-08（约 7.3 天）与 11-12~11-13（约 25.4h）两次日志空白，疑似机器关机/断电，**待确认是否计划内停机**。
 
 ### 10.3 前端 / Dashboard
 
@@ -505,29 +454,18 @@ TIT 温度 / FIT 流量 / PIT 压力 / IIAS 电流 / LIT 液位 / AIT 分析仪 
 
 ## 11. OPC UA 写值：当前不可实现（2026-10-19 实测，改动已回滚）
 
-再次涉入此需求前先看这四条，能省一整天。
+再次涉入前先看这四条，能省一整天。
 
-1. **卡在服务器端**：五个变量全试过（AccessLevel 3 与 1、新旧会话、Boolean 与 Int16），一律 `BadNotWritable`。**我们侧（代码/会话/参数）已全部排除**
-2. **`AccessLevel` / `UserAccessLevel` 不可信**：PV 返回 AL=1、写名单内返回 AL=3，但 AL=3 照样写不了。只能判断"是否在授权名单"
+1. **卡在服务器端**：五个变量全试过（AccessLevel 3 与 1、新旧会话、Boolean 与 Int16）一律 `BadNotWritable`，**我们侧已全部排除**
+2. **`AccessLevel` 不可信**：AL=3 照样写不了，只能判断"是否在授权名单"
 3. **判断是否真在采数据只看 `push_age`**（见 §10.1）
-4. **若重新实现**：必须复用唯一会话 `self._client`，严禁新建连接（触发 `BadTooManySessions` → `os._exit(2)`）；白名单默认空 = 默认全禁写；新增网络路径必须成对处理 `UaError` + `ConnectionError/OSError/TimeoutError`
-
-重启前提（DCS 侧）：查是否有**全局写保护/允许客户端写开关**（DCS 界面里的"位号写配置"只是白名单，是独立的两层）；若需认证，提供**读写兼备**的账号填 `.env`（注意账号若无读权限会连带搞挂 309 节点采集）。
+4. **若重新实现**：必须复用唯一会话 `self._client`，严禁新建连接（`BadTooManySessions`→`os._exit(2)`）；白名单默认空=默认全禁写；新增网络路径必须成对处理 `UaError` + `ConnectionError/OSError/TimeoutError`。重启前提（DCS 侧）：查**全局写保护/允许客户端写开关**；若需认证提供**读写兼备**账号填 `.env`（无读权限会连挂 309 节点采集）。
 
 ---
 
 ## 12. 跨工厂部署（换厂同步项目）
 
-**完整待办清单见 `opcua_api_bridge/docs/换厂同步项目代办.md`**（2026-11-13 建，169 行，P0/P1/P2 分档 + 部署 8 步 + 9 条禁忌 + 验收标准）。
-
-核心前提：每家工厂有**自己的 OPC 服务器**和**自己的部署机**，目标厂与当前厂基本同构。
-**代码可整包复制，只有三处必改**：① OPC 地址（只写在各厂 `.env`）② 位点清单 Excel ③ Tailscale 节点身份。
-
-最容易忘的三个坑：
-
-1. **仓库内没有任何服务注册脚本** —— NSSM 注册参数只散落在 `.workbuddy/memory/2026-04-02.md`
-2. **`logs/` 目录不会自建**（`data/` 会）—— 漏建服务直接起不来
-3. **两个 `.bat` 写死绝对路径**（`同步位点.bat` L6-7、`生成月报表.bat` L6-7）—— 换机必改
+**完整待办清单见 `opcua_api_bridge/docs/换厂同步项目代办.md`**（2026-11-13 建，P0/P1/P2 分档 + 部署 8 步 + 9 条禁忌 + 验收标准）。核心前提：每厂有自己的 OPC 服务器与部署机，基本同构。**代码可整包复制，只有三处必改**：① OPC 地址（只写在各厂 `.env`）② 位点清单 Excel ③ Tailscale 节点身份。最易忘三坑：① 仓库内没有任何 NSSM 注册脚本（参数只在 `.workbuddy/memory/2026-04-02.md`）② `logs/` 目录不自建（`data/` 会），漏建服务起不来 ③ `同步位点.bat` 与 `生成月报表.bat` 写死绝对路径，换机必改。
 
 ---
 
@@ -546,59 +484,42 @@ TIT 温度 / FIT 流量 / PIT 压力 / IIAS 电流 / LIT 液位 / AIT 分析仪 
 
 | 日期 | 事件 |
 |---|---|
-| 2026-03-26 ~ 04-24 | 启动与架构；确认不支持 Read → 改 Subscription，asyncua 替换 opcua；SQLite v4.0.0；调度器重构；NSSM 服务；Python 3.14→3.13 |
-| 2026-05-21/22/25 | 项目重建（新工作区）；Dashboard + 历史查询 + 报表导出；Tailscale 组网；修复开机自启失败；历史保留 7→365 天 |
-| 2026-06-02 ~ 06-19 | 轮询优化；稳态提取四阶段状态机；登录鉴权 V1.2→V1.3（JWT + browse 降级 + NSSM 重建）；电机预测维护报告 V4.7 |
-| 2026-06-30 | Dashboard V1.4（登录闪烁 + 缓存修复） |
-| 2026-10-09 | 报表三层修复；分钟报表 V3 分桶上线；JWT 接入 settings；工作区清理；记忆三合一 |
-| 2026-10-12 | Dashboard V2 上线，V1.4 冻结；位点表结构与订阅规则定型 |
-| 2026-10-15 | 看板账号体系（users.db + scrypt + TOTP）；安全加固把监听收窄到 127.0.0.1 并移除防火墙 8000 |
-| 2026-10-16 | 敏感信息边界；凭据铁律；git filter-repo 清洗（111 commit，125MB→4.1MB） |
-| 2026-10-19 | OPC UA 写值实测失败（BadNotWritable），全部回滚 |
-| 2026-10-21 | 重连策略优化上线（120s + 阶梯退避 + Session 满软化） |
-| 2026-10-22 | Tailscale 无人值守加固；`--host` 改 127.0.0.1 + Serve 反代 |
-| 2026-10-23 | 记忆精简归档；更正"NSSM 退出码 2 不重启"的错误结论 |
-| 2026-11-10 | 新增 `docs/换厂同步项目代办.md`；推送受网络 DPI 干扰，换网后成功 |
-| 2026-11-13 | 看板报表导出（V1.6 / dashboard_v3 / web_report.py）上线并验收通过；NSSM 切到 main_v1_6 |
-| 2026-11-19 | 新增「双击同步电机测点表.bat」；import_motor_table.py 的 --sync-points 改为只读的 --check-points（只提醒不写点位清单） |
+| 2026-03-26 ~ 04-24 | 启动与架构：不支持 Read→改 Subscription、asyncua 替换 opcua、SQLite v4.0、调度器重构、NSSM 服务、Python 3.14→3.13 |
+| 2026-05-21 ~ 05-25 | 项目重建（新工作区）；Dashboard+历史查询+报表导出；Tailscale 组网；修复开机自启；历史保留 7→365 天 |
+| 2026-06-02 ~ 06-30 | 轮询优化；稳态提取四阶段状态机；鉴权 V1.2→V1.3；电机预测报告 V4.7；Dashboard V1.4 |
+| 2026-10-09 ~ 10-12 | 报表三层修复；分钟报表 V3 分桶上线；JWT 接入 settings；Dashboard V2 上线（V1.4 冻结）；位点表订阅规则定型 |
+| 2026-10-15 ~ 10-16 | 看板账号体系（users.db+scrypt+TOTP）；安全加固监听收窄 127.0.0.1 并移除防火墙 8000；git filter-repo 清洗（111 commit，125MB→4.1MB） |
+| 2026-10-19 ~ 10-23 | 写值实测失败（BadNotWritable）全回滚；重连策略优化上线；Tailscale 无人值守加固；更正"NSSM exit 2 不重启"错误结论；记忆精简归档 |
+| 2026-11-10 ~ 11-13 | `docs/换厂同步项目代办.md`；推送遇 DPI 干扰换网解决；报表导出 V1.6 上线验收通过（NSSM 切 main_v1_6） |
+| 2026-11-19 | 新增「双击同步电机测点表.bat」；`--sync-points` 改只读 `--check-points` |
 
 ---
 
 ## 15. 报表导出 V1.6 / V3（2026-11-13 验收通过，已冻结）
 
-**架构**：`/dashboard` → `dashboard_v3.html` 顶部「报表导出」弹窗（年/月必填、日可选、间隔 1~120min）→ `POST /api/v1/reports` 建任务 → 1s 轮询 `GET /{job_id}` → `GET /{job_id}/download` Blob 下载。三段式是因为整月最坏约 1300 万单元格 / 47MB / 1~2 分钟，同步请求必被 Tailscale/浏览器超时。重活在线程池 + **独立只读连接**（`file:/D:/...?mode=ro` + `PRAGMA query_only=ON`），不占事件循环、不碰采集写入；值存 `array('d')` 按时间轴索引，内存约 100MB。输出 `reporter/output/web/`（gitignore 的 `output/` 已覆盖）。
+**架构**：`/dashboard` → `dashboard_v3.html` 顶部「报表导出」弹窗（年/月必填、日可选、间隔 1~120min）→ `POST /api/v1/reports` 建任务 → 1s 轮询 `GET /{job_id}` → `GET /{job_id}/download` Blob。三段式因为整月最坏约 1300 万单元格 / 47MB / 1~2 分钟，同步请求必被 Tailscale/浏览器超时。重活在线程池 + **独立只读连接**（`file:...?mode=ro` + `PRAGMA query_only=ON`），不占事件循环；值存 `array('d')`，内存约 100MB。输出 `reporter/output/web/`（不进 git）。
 
-**口径**：`web_report.py:query_node` 的 SQL 与 `monthly_report.py` **逐字相同**（`monthly_report_v2.py` 只是复用该函数），按分钟分桶取 `MIN(timestamp)` 首条、过滤 Bad/Error、round 2；时间轴按间隔**抽稀而非区间聚合**。改这段 SQL 前必须与 bat 对照，否则新旧报表对不上。现有 `/api/v1/history/export` 是另一种口径（取离桶起点最近一条），不要混用。
+**口径**：`web_report.py:query_node` 与 `monthly_report.py` **逐字相同**（`monthly_report_v2.py` 也复用该函数），分钟分桶取 `MIN(timestamp)` 首条、过滤 Bad/Error、round 2；时间轴按间隔**抽稀而非聚合**。改这段 SQL 前必须与 bat 对照。现有 `/api/v1/history/export` 是另一口径，不要混用。
 
-**点位动态性**：sheet 由 `build_sheet_specs()` 从 `config/nodes.py` **每次导出重新读盘**生成（按 `active_groups()` 循环，未分组的 EXTRA_KEEP 归「其他」）。位号清单变更后跑「同步位点.bat」写 `nodes.py`，报表 sheet/列/单位自动同步，无需改代码、无需重启报表侧。注意 `node_id` 前缀写死 `ns=1;s=`（与 `sync_nodes.py` 的 `NS` 一致），换厂改 NS 时列会全空且不报错。
+**点位动态性**：sheet 由 `build_sheet_specs()` 每次导出重新读盘 `config/nodes.py` 生成（未分组的 EXTRA_KEEP 归「其他」）。位号变更后跑「同步位点.bat」即自动同步，无需改代码/重启报表侧。`node_id` 前缀写死 `ns=1;s=`（与 `sync_nodes.py` 的 `NS` 一致），换厂改 NS 时列全空且不报错。
 
-**冻结与切换**：用户 20:49 确认「报表导出功能测试已经正常」→ `main_v1_6.py`、`dashboard_v3.html`、`web_report.py` **成功版本冻结**，后续改动必须新建 V1_7 / V4；`src/opcua_client/client.py` 是共享模块，改它也需版本化副本。NSSM 当前 `-m uvicorn src.api.main_v1_6:app --host 127.0.0.1 --port 8000`；**回退**把模块名改回 `src.api.main_v1_5:app` 再 `net stop/start OPCUABridge`。
+**冻结与切换**：`main_v1_6.py` / `dashboard_v3.html` / `web_report.py` **成功版本冻结**，后续改动必须新建 V1_7 / V4；`src/opcua_client/client.py` 是共享模块，改它也需版本化副本。NSSM 当前 `src.api.main_v1_6:app`；**回退**改回 `main_v1_5:app` 再 `net stop/start OPCUABridge`。
 
-**下一步方向**：看板前端点位同步（上传 xlsx → 自动同步位号/报表 sheet/卡片/工序/仪表类型），已定走 **B 零中断软重载**（放弃自动重启：Windows 服务 job object 会连子进程一起杀、NSSM `AppRestartDelay=60000`、且 `schtasks.exe` 被命令安全策略黑名单拦截）。B 的 6 处改动见 `2026-11-13.md`。关键：**展示层不需重启**，只要 `/api/v1/config/nodes` 改独立加载 + 前端重调 `loadConfig()`；「重连」（客户端 `connect()` 重建订阅）≠「重启服务」。
+**下一步方向**：看板前端点位同步（上传 xlsx → 自动同步）走 **B 零中断软重载**（放弃自动重启：服务 job object 连杀子进程、NSSM `AppRestartDelay=60000`、`schtasks.exe` 被拦）。6 处改动见 `2026-11-13.md`。关键：**展示层不需重启**，只需 `/api/v1/config/nodes` 改独立加载 + 前端重调 `loadConfig()`；「重连」（重建订阅）≠「重启服务」。
 
 ## 16. 经验教训补充（2026-11-13）
 
-- **GitHub 不通先跑判别矩阵**：国内 200 / `api.github.com` 200 / `github.com` 000 / DNS 解析到境内 IP / DoH 真实 IP 直连仍 RST / `ssh -p 443 -T git@ssh.github.com` 通 → 针对 github.com 的 TLS DPI 干扰。SSH 不走 TLS 可绕过（需配密钥并改 SSH remote），不必逐个试代理端口。
-- **禁止起第二个服务实例预览**：`OPCUAClient.start()` 连上历史库就无条件启动 5 个后台任务，会双写 + 重复订阅。验证新版本只能切换后看，或离线只读调引擎产出报表。
-- **自检一律用 `/d/opcua_venv/Scripts/python.exe`**：系统默认 Python 无 openpyxl。
-- **Git Bash `/tmp` ≠ Windows Python 路径**，跨工具传文件用管道 stdin；中文文件名 grep 会假阴性，用 python 解码 `git ls-tree -z`。
-- **SQL/注释类改动要有证明**：SQL 用文本逐字比对 + 值级比对；纯注释改动用「剥离注释与 docstring 后 AST dump 对比」证明逻辑零改动。
-- **`SHEET_SPECS` 从未定义**（注释曾误导，已修正）；扩展 sheet 的真实入口是 `build_sheet_specs()` + `BUILDERS` 注册表。
-- **心跳补点无白名单过滤**：`client.py` 心跳遍历 `_value_cache` 直接写 `source=heartbeat`，任何「删除点位」方案都必须同时清缓存，否则历史库持续产生垃圾行。
-- **虚假位号测试安全**：asyncua 传节点列表时失败项返回 StatusCode 不抛异常，`batch_read()` 从缓存读不抛异常，假位号不污染历史库；卡片显示 `--` + 红框 Bad 属正确结果，测完必须复原。
+- **GitHub 不通先跑判别矩阵**（国内 200 / api 200 / github.com 000 / DNS 境内 / DoH 直连 RST / `ssh -p 443` 通）→ 针对 github.com 的 TLS DPI 干扰；SSH 不走 TLS 可绕过。
+- **禁止起第二个服务实例预览**：`OPCUAClient.start()` 无条件启动 5 个后台任务，会双写 + 重复订阅；验证只能切换后看或离线只读调引擎。
+- **自检一律用 `/d/opcua_venv/Scripts/python.exe`**（系统 Python 无 openpyxl）。
+- **SQL/注释类改动要有证明**：SQL 用文本逐字比对 + 值级比对；纯注释改动用「剥离注释与 docstring 后 AST dump 对比」。
+- **`SHEET_SPECS` 从未定义**（注释曾误导，已修正）；扩展 sheet 真实入口是 `build_sheet_specs()` + `BUILDERS` 注册表。
+- **心跳补点无白名单过滤**：任何「删除点位」方案必须同时清缓存，否则持续产生垃圾行。
+- **虚假位号测试安全**（不污染历史库），卡片 `--`+红框 Bad 属正确结果，测完复原。
 - **本仓库调研不要派 Explore 子代理**（曾卡住不返回），直接 Bash/Read 更快。
 
 ## 17. 电机测点表双击同步工具（2026-11-19）
 
-**用户诉求**：改完 `config/电机测点表.xlsx` 不想敲命令行，双击即跑。交付项目根目录 `同步电机测点表.bat`（菜单 1预览/2正式/0退出）+ 改造 `scripts/import_motor_table.py`。不动服务、不动任何冻结版本。
+项目根 `同步电机测点表.bat`（菜单 1预览/2正式/0退出）+ `scripts/import_motor_table.py`。**表格即真相源**：`motors.json` 由表格重建、覆盖前自动备份 `config/history/`；周报只读 motors.json，**改表后必须跑一次导入才生效**。用户定调「点位清单我自己加，你只提醒」→ `sync_points()` 换成只读 `check_new_points()`（`--check-points`），发现未登记位号只打印 `[HAS_NEW_POINTS]` 标记，bat 据此弹提醒；**脚本绝不写点位清单**（hash 前后一致验证）。当前 20 个电机位号已全在「磺化」sheet。
 
-**真相源口径不变**：表格即真相源，`motors.json` 由表格重建、覆盖前自动备份到 `config/history/`。周报只读 motors.json，改表后必须跑一次导入才生效。
-
-**关键决策（用户逐条确认）**：初版 2/3 两个同步选项合并为一个；最终用户定调「点位清单我自己加，你只提醒」→ `sync_points()`（会建「电机」sheet 写 Excel）整体换成只读 `check_new_points()`，参数 `--sync-points`→`--check-points`，发现未登记位号只打印 `[HAS_NEW_POINTS]` 标记，bat 据此弹提醒（手动加清单 + 前端点位同步）。**脚本绝不写点位清单**（hash 验证前后一致）。当前 20 个电机位号已全在「磺化」sheet，无新增时不误报。
-
-**bat 编写铁律（踩坑）**：
-- 含中文/反斜杠的 bat 一律 `Write` UTF-8 临时文件 → `iconv -f UTF-8 -t GBK | sed 's/$/\r/'` 落盘 → 删临时文件。**禁用 Bash printf 直写**（路径被转义成 `C://Users//...`）。
-- 桌面 .lnk 快捷方式用 `New-Object -ComObject WScript.Shell` 会被安全策略拦；且用户不要桌面文件，只保留项目根目录 bat。
-- `call :RUN` 必须带完整脚本路径（漏写会把 `--dry-run` 当 python 参数报 unknown option）。
-- 子程序内不要提前 `del` 日志，否则后续 `findstr` 标记检不到；删除放检查之后。
-- 测 bat 的 findstr 逻辑要写独立 GBK bat 在 cmd 里跑，从 Git Bash 塞引号参数会假阴性。调试完清理 `%TEMP%\motor_sync_out.txt` 和 `*_test.bat`。
+bat 踩坑速记：含中文/反斜杠的 bat 一律 Write UTF-8 → `iconv -f UTF-8 -t GBK | sed 's/$/\r/'` 落盘（**禁 printf 直写**，路径被转义成 `C://`）；`call :RUN` 必须带完整脚本路径；子程序内别提前 `del` 日志（后续 `findstr` 标记检不到）；测 findstr 逻辑写独立 GBK bat 在 cmd 跑（Git Bash 塞引号参数假阴性）；COM 建 .lnk 被安全策略拦且用户不要桌面文件，只留项目根 bat。

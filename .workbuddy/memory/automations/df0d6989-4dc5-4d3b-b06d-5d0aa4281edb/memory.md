@@ -160,3 +160,185 @@
   push_age 0s，cache 315，memory_mb=0（psutil 未装，历史已知）。
 - 脚本判读注意：push_timeout 后跟 session_full_retry/fatal 的 ~500s「第四档」标签不可按字面解读为阶梯命中，
   应先查日志确认是否 fatal→NSSM 重启路径。
+
+## 2026-11-19 09:33（北京时间）
+- 脚本 exit 0，报 1 次新增断链：11-18 11:27:15 push_timeout → **20.0s 首探档**，读日志核实为
+  真实阶梯首档命中（retry_after=20，无 Session 满参与），新策略纯正生效样本。
+- **脚本盲区再现 + 链路当前实际断开**：11-18 12:21/12:37 两次优雅重启后，12:26 起
+  `opc_network_unreachable` 循环（startup→unreachable 模式脚本不计入）。
+  截至 11-19 09:33 streak=252、持续约 21.1h、300s 封顶档，CONNECT_FAIL_BACKOFF 未触发。
+- **结论：需人工排查服务器侧（opc.tcp://***）**，与 11-14~11-17 那轮 3 天中断同模式。
+- Session 满：区间 0/0（累计 retry 16 / fatal 7 不变）。
+- /health：unhealthy，opcua_connected=false，cache_size=0，uptime 75533s。
+- 教训固化：脚本报「无事件/已恢复」不等于链路健康，每次巡检必须补查 /health + 日志尾部。
+
+## 2026-11-20 09:34（北京时间）
+- 脚本 exit 0，区间内无**新增**重连事件（无新断链起点、无恢复）。
+- **手工核实：11-18 12:26 起的持续断链仍未恢复**，已持续约 45.1 小时（第 2 天，截至 11-20 09:34）。
+  opc_network_unreachable streak=535，仍处 300s 封顶档循环（最后一条 11-20T01:31:41Z=北京 09:31）；
+  日志实时写入正常（末条 backoff_waiting 11-20T01:34:41Z），CONNECT_FAIL_BACKOFF(1800s) 持续未触发。
+- /health：status=unhealthy，opcua_connected=false，backoff(137s)，uptime 161816s（约 44.9h），
+  cache_size=0，cache_freshness=-1。
+- Session 满：区间 0/0（累计仍 retry 16 / fatal 7）。
+- **结论：连续第 2 天需人工排查服务器侧（opc.tcp://***）**；客户端退避策略表现正常且稳定。
+
+## 2026-11-21 09:33（北京时间）
+- 脚本 exit 0，区间内无新增重连事件（无新断链起点、无恢复）。
+- **手工核实：11-18 12:26 起的持续断链仍未恢复**，已持续约 69.1 小时（第 3 天，截至 11-21 09:32）。
+  opc_network_unreachable streak=818，仍处 300s 封顶档循环（最后一条 11-21T01:30:21Z=北京 09:30）；
+  日志实时写入正常（末条 backoff_waiting 11-21T01:32:21Z），CONNECT_FAIL_BACKOFF(1800s) 持续未触发。
+- /health：status=unhealthy，opcua_connected=false，backoff(178s)，uptime 248095s（约 68.9h），
+  cache_size=0，cache_freshness=-1。
+- Session 满：区间 0/0（累计仍 retry 16 / fatal 7）。
+- **结论：连续第 3 天需人工排查服务器侧（opc.tcp://***）**；客户端退避策略表现正常且稳定。
+
+## 2026-11-22 09:42（北京时间）
+- 脚本 exit 0，区间内无**新增**重连事件（无新断链起点、无恢复）。
+- **手工核实：11-18 12:26 起的持续断链仍未恢复**，已持续约 93.3 小时（第 4 天，截至 11-22 09:42）。
+  opc_network_unreachable streak=1103，仍处 300s 封顶档循环（最后一条 11-22T01:39:06Z=北京 09:39）；
+  日志实时写入正常（末条 backoff_waiting 11-22T01:42:06Z），CONNECT_FAIL_BACKOFF(1800s) 持续未触发。
+- 最后一次 opc_connected 为 11-18T03:49:59Z（北京 11:49），其后 04:26:06Z 起 streak=1 进入不可达循环。
+- /health：status=unhealthy（HTTP 503），opcua_connected=false，backoff(120s)，uptime 335079s（约 93.1h），
+  cache_size=0，cache_freshness=-1。
+- Session 满：区间 0/0（累计仍 retry 16 / fatal 7）。
+- **结论：连续第 4 天需人工排查服务器侧（opc.tcp://***）**；客户端退避策略表现正常且稳定。
+- 判读口径提醒：脚本「无新增事件」在持续断链期间必然出现（无新起点、无恢复），不能据此判定健康。
+
+## 2026-11-23 09:42（北京时间）
+- 脚本 exit 0，区间 11-22 09:39:06 ~ 现在，重连明细为空（无新断链起点、无恢复）。
+- **手工核实：11-18 12:26 起的持续断链仍未恢复**，已持续约 117.2 小时（第 5 天，截至 11-23 09:42）。
+  opc_network_unreachable streak=1386，仍处 300s 封顶档循环（最后一条 11-23T01:37:46Z=北京 09:37）；
+  日志实时写入正常（末条 backoff_waiting 11-23T01:42:36Z），CONNECT_FAIL_BACKOFF(1800s) 持续未触发
+  （全日志 retry_after 分布 20/30/60/120/300，最大 300）。
+- 最后一次 opc_connected 仍为 11-18T03:49:59Z（北京 11:49），其后 04:26:06Z 起 streak=1。
+- /health：status=unhealthy（HTTP 503），opcua_connected=false，backoff(8s)，uptime 421510s（约 117.1h），
+  cache_size=0，cache_freshness=-1。
+- Session 满：区间 0/0（累计仍 retry 16 / fatal 7）。
+- **结论：连续第 5 天需人工排查服务器侧（opc.tcp://***）**；客户端退避策略表现正常且稳定。
+
+## 2026-11-24 19:16（北京时间）
+- 增量区间：11-23 09:37:46 ~ 11-24 19:16:34。脚本 exit 0，重连明细为空（无新起点、无恢复）。
+- **手工核实：11-18 12:26 起的持续断链仍未恢复**，已持续约 150.8 小时（第 6 天，约 6d6h50m）。
+  opc_network_unreachable streak=287，300s 封顶循环；CONNECT_FAIL_BACKOFF(1800s) 未触发（最大 retry_after=300）。
+- **区间内进程变动（脚本盲区）**：11-23 17:16/17:21 两次优雅关闭→启动；17:22:19~19:39:19 日志空白 8219s
+  （服务停机约 2.3h）；19:39:19 启动当前进程（uptime 85032s 吻合）。重启后仍不可达。
+- /health：unhealthy(503)，opcua_connected=false，backoff(148s)，cache_size=0，cache_freshness=-1。
+- Session 满：区间 0/0（累计 retry 16 / fatal 7，最后一条 fatal 为 11-17T21:38:37Z）。
+- 附带异常：Tailscale BackendState=Running 但 Self.Online=False（外网 Dashboard 入口受影响，与本结论无关）。
+- 报告：`opcua_api_bridge/reports/reconnect_check_20261124.md`（不进 git）。
+- **结论：连续第 6 天需人工排查服务器侧（opc.tcp://***）**；客户端退避策略表现正常且稳定。
+- 水位提醒：state.last_ts 已推进至 2026-11-24T11:13:59Z（最后一条 network_unreachable），语义仍是「最后事件时间」。
+
+## 2026-11-25 17:42（北京时间）
+- 增量区间：11-24 19:40:35 ~ 11-25 17:40:35。脚本 exit 0，重连明细为空（无新起点、无恢复）。
+- **手工核实：11-18 12:26 起的持续断链仍未恢复**，已持续约 173.2 小时（7 天 5 小时 14 分，第 8 天）。
+  opc_network_unreachable streak=555，300s 封顶循环（末条 11-25T09:40:35Z=北京 17:40:35）；
+  retry_after 全量分布 20/30/60/120/300，最大 300，CONNECT_FAIL_BACKOFF(1800s) 持续未触发。
+- 最后一次 opc_connected 仍为 11-18T03:49:59Z（北京 11:49:59），此后无任何成功连接。
+- /health：unhealthy(503)，opcua_connected=false，backoff(168s)，cache_size=0，cache_freshness=-1，
+  uptime 165808s（约 46.1h，自 11-23 19:39:19 启动后未再重启；区间内无进程变动、无日志空白）。
+- Session 满：区间 0/0（累计 retry 16 / fatal 7，最后一条 fatal 为 11-17T21:38:37Z 未变）。
+- 未生成报告文件（本轮纯巡检结论，无新增事件明细需归档）。
+- **结论：连续第 7 天需人工排查服务器侧（opc.tcp://***）**；客户端退避策略表现正常且稳定。
+- 判读提醒：本次脚本输出「区间内无新逻辑生效后的重连样本」，但链路实际已断 7 天，
+  「无事件」仅因无新起点/恢复，绝不可读作健康——仍须每次补查 /health + 日志尾部。
+- 水位：state.last_ts=2026-11-25T09:40:35Z，last_count=0。
+
+## 2026-11-26 18:27（北京时间）
+- 增量区间：11-25 17:40:35 ~ 11-26 18:27。脚本 exit 0，重连明细为空（无新起点、无恢复）。
+- **手工核实：11-18 12:26 起的持续断链仍未恢复**，已持续约 198.1 小时（8 天 6 小时，第 9 天，截至 11-26 18:27）。
+  opc_network_unreachable streak=851（11-23 19:39 重启后重新计数），仍处 300s 封顶循环
+  （末条 11-26T10:25:50Z=北京 18:25:50）；日志实时写入正常（末条 backoff_waiting 11-26T10:27:40Z），
+  CONNECT_FAIL_BACKOFF(1800s) 持续未触发（最大 retry_after=300）。
+- 最后一次 opc_connected 仍为 11-18T03:49:59Z（北京 11:49:59），此后无任何成功连接。
+- 区间内无进程变动（最后一次启动仍为 11-23T11:39:19Z=北京 19:39），无日志空白。
+- /health：unhealthy(503)，opcua_connected=false，backoff(186s)，cache_size=0，cache_freshness=-1，
+  uptime 254904s（约 70.8h）。
+- Session 满：区间 0/0（累计 retry 16 / fatal 7 不变）。
+- **结论：连续第 8 天需人工排查服务器侧（opc.tcp://***）**；客户端退避策略表现正常且稳定。
+- 水位：state.last_ts 未推进（区间内脚本未计新事件；最后不可达条目在水位语义下不计）。
+
+## 2026-11-27 14:18（北京时间）
+- 增量区间：11-26 18:25:50 ~ 11-27 14:18。脚本 exit 0，重连明细为空（无新起点、无恢复）。
+- **手工核实：11-18 12:26 起的持续断链仍未恢复**，已持续约 217.9 小时（9 天 1 小时 52 分，第 10 天）。
+  opc_network_unreachable streak=1088，300s 封顶循环（末条 11-27T06:15:51Z=北京 14:15:51）；
+  日志实时写入正常（末条 backoff_waiting 06:17:56Z），CONNECT_FAIL_BACKOFF(1800s) 未触发
+  （全日志 retry_after 分布 20/30/60/120/300，最大 300，共 3428 条 300）。
+- 最后一次 opc_connected 仍为 11-18T03:49:59Z（北京 11:49:59），此后无任何成功连接。
+- 区间内无进程变动、无日志空白。日志总行数 321740。
+- /health：unhealthy(503)，opcua_connected=false，backoff(171s)，cache_size=0，cache_freshness=-1，
+  uptime 326320s（约 90.6h，自 11-23 19:39）。
+- Session 满：区间 0/0（累计 grep 计数 retry 16 / fatal 7 不变）。
+- **结论：连续第 9 天需人工排查服务器侧（opc.tcp://***）**；客户端退避策略表现正常且稳定。
+- 提醒：本轮脚本输出「无新样本」，但链路已断 9 天，绝不可读作健康——须继续按 /health + 日志尾部复合判读。
+
+## 2026-11-28 09:43（北京时间）
+- 增量区间：11-27 14:15:51 ~ 11-28 09:43。脚本 exit 0，重连明细为空（无新起点、无恢复）。
+- **手工核实：11-18 12:26 起的持续断链仍未恢复**，已持续约 237.2 小时（9 天 21 小时 14 分，第 11 天）。
+  opc_network_unreachable streak=1317，300s 封顶循环（末条 11-28T01:39:56Z=北京 09:39:56）；
+  日志实时写入正常（末条 backoff_waiting 01:43:31Z），CONNECT_FAIL_BACKOFF(1800s) 持续未触发
+  （全日志 retry_after 分布 20×19 / 30×366 / 60×10 / 120×18 / 300×3657，最大 300）。
+- 最后一次 opc_connected 仍为 11-18T03:49:59Z（北京 11:49:59），此后无任何成功连接。
+- /health：unhealthy(503)，opcua_connected=false，backoff(95s)，cache_size=0，cache_freshness=-1，
+  uptime 396242s（约 110.1h，自 11-23 19:39 启动后未再重启；区间内无进程变动、无日志空白）。
+- Session 满：区间 0/0（累计 grep 计数 retry 16 / fatal 7 不变）。
+- **结论：连续第 11 天需人工排查服务器侧（opc.tcp://***）**；客户端退避策略表现正常且稳定。
+- 环境注意：本轮 Bash 工作目录曾意外回落到 Workspace 根（`logs/` 找不到），需显式 cd 到 opcua_api_bridge 再查日志。
+
+## 2026-11-29 09:41（北京时间）
+- 增量区间：11-28 09:39:56 ~ 11-29 09:41。脚本 exit 0，重连明细为空（无新起点、无恢复）。
+- **手工核实：11-18 12:26 起的持续断链仍未恢复**，已持续约 261.3 小时（10 天 21 小时 15 分，第 12 天）。
+  opc_network_unreachable streak=1600（11-23 19:39 重启后计数），300s 封顶循环（末条 11-29T01:38:32Z=北京 09:38:32）；
+  日志实时写入正常（末条 backoff_waiting 01:41:37Z），CONNECT_FAIL_BACKOFF(1800s) 持续未触发。
+- 最后一次 opc_connected 仍为 11-18T03:49:59Z（北京 11:49:59），此后无任何成功连接。日志总行数 353061。
+- /health：unhealthy(503)，opcua_connected=false，backoff(112s)，cache_size=0，cache_freshness=-1，
+  uptime 482540s（约 134h，自 11-23 19:39 启动后未再重启；区间内无进程变动、无日志空白）。
+- Session 满：区间 0/0（累计 retry 16 / fatal 7 不变）。
+- **结论：连续第 12 天需人工排查服务器侧（opc.tcp://***）**；客户端退避策略表现正常且稳定。
+- 提醒：脚本「无新增事件」在持续断链期间必然出现，须继续 /health + 日志尾部复合判读。
+
+## 2026-11-30 09:32（北京时间）
+- 增量区间：11-29 09:38:32 ~ 11-30 09:32。脚本 exit 0，重连明细为空（无新起点、无恢复）。
+- **手工核实：11-18 12:26 起的持续断链仍未恢复**，已持续约 285.1 小时（11 天 21 小时 6 分，第 13 天）。
+  opc_network_unreachable streak=1882，300s 封顶循环（末条 11-30T01:32:03Z=北京 09:32:03）；
+  日志实时写入正常（末条 backoff_waiting 09:32:23Z），CONNECT_FAIL_BACKOFF(1800s) 持续未触发。
+- 最后一次 opc_connected 仍为 11-18T03:49:59Z（北京 11:49:59，opc_connected 总数 96），此后无任何成功连接。
+- /health：unhealthy(503)，opcua_connected=false，backoff(275s)，cache_size=0，cache_freshness=-1，
+  uptime 568388s（约 157.9h，自 11-23 19:39 启动后未再重启；区间内无进程变动、无日志空白）。
+- Session 满：区间 0/0（累计 retry 16 / fatal 7 不变，末条 fatal 为 11-17）。
+- **结论：连续第 13 天需人工排查服务器侧（opc.tcp://***）**；客户端退避策略表现正常且稳定。
+- 水位：state.last_ts 推进至 2026-11-29T01:38:32Z（最后一条不可达事件），语义仍为「最后事件时间」。
+
+## 2026-12-01 09:43（北京时间）
+- 脚本 exit 0，区间 11-30 09:32:03 ~ 现在，重连明细为空（无新起点、无恢复）。
+- **手工核实：11-18 12:26 起的持续断链仍未恢复**，已持续约 309.3 小时（12 天 21 小时 17 分，第 14 天）。
+  opc_network_unreachable streak=2167（11-23 19:39 重启后计数），300s 封顶循环（末条 12-01T01:40:48Z=北京 09:40:48）；
+  日志实时写入正常（末条 backoff_waiting 01:43:43Z），CONNECT_FAIL_BACKOFF(1800s) 持续未触发。
+- 最后一次 opc_connected 仍为 11-18T03:49:59Z（北京 11:49:59，总数 96 不变），此后无任何成功连接。
+- /health：unhealthy(503)，opcua_connected=false，backoff(121s)，cache_size=0，cache_freshness=-1，
+  uptime 655467s（约 182.1h，自 11-23 19:39 启动后未再重启；区间内无进程变动、无日志空白）。
+- Session 满：区间 0/0（累计 retry 16 / fatal 7 不变，末条 fatal 为 11-17T21:38:37Z）。
+- **结论：连续第 14 天需人工排查服务器侧（opc.tcp://***）**；客户端退避策略表现正常且稳定。
+
+## 2026-12-02 18:37（北京时间）
+- 脚本 exit 0，区间 12-01 09:40:48 ~ 现在，重连明细为空（无新起点、无恢复）。
+- **手工核实：11-18 12:26 起的持续断链仍未恢复**，已持续约 342.2 小时（14 天 6 小时 11 分，第 15 天，截至 12-02 18:37）。
+  当前进程 streak=125，300s 封顶循环（末条 opc_network_unreachable 12-02T10:34:52Z=北京 18:34:52）。
+- **区间内进程变动（脚本盲区）**：12-01 13:30:46（北京）优雅重启（shutdown→starting）；12-02 08:25:00（北京）
+  全新启动（无优雅关闭标记，疑似机器重启/断电），重启后仍不可达。
+- /health：unhealthy(503)，opcua_connected=false，backoff(145s)，cache_size=0，cache_freshness=-1，
+  uptime 36746s（约 10.2h，自 12-02 08:25 启动）。
+- Session 满：区间 0/0（累计 grep 计数 retry 16 / fatal 7 不变，全日志 session_full 相关 23 行）。
+- **结论：连续第 15 天需人工排查服务器侧（opc.tcp://***）**；客户端退避策略表现正常且稳定。
+- 最后一次 opc_connected 仍为 11-18T03:49:59Z（北京 11:49:59，总数 96 不变）。
+
+## 2026-12-03 09:44（北京时间）
+- 脚本 exit 0，区间 12-02 18:34:52 ~ 现在，重连明细为空（无新起点、无恢复）。
+- **手工核实：11-18 12:26 起的持续断链仍未恢复**，已持续约 357.3 小时（14 天 21 小时 17 分，第 16 天，截至 12-03 09:44）。
+  当前进程（12-02 08:25 启动）streak=303，300s 封顶循环（末条 opc_network_unreachable 12-03T01:39:45Z=北京 09:39:45）；
+  日志实时写入正常（末条 backoff_waiting 09:43:51），CONNECT_FAIL_BACKOFF(1800s) 持续未触发（retry_after=300）。
+- 最后一次 opc_connected 仍为 11-18T03:49:59Z（北京 11:49:59，总数 96 不变）。
+- /health：unhealthy(503)，opcua_connected=false，backoff(53s)，cache_size=0，cache_freshness=-1，
+  uptime 91131s（约 25.3h，自 12-02 08:25 启动后未再重启；区间内无进程变动、无日志空白）。
+- Session 满：区间 0/0（全日志计数不变，session_full 相关 23 行，累计 retry 16 / fatal 7）。
+- **结论：连续第 16 天需人工排查服务器侧（opc.tcp://***）**；客户端退避策略表现正常且稳定。
