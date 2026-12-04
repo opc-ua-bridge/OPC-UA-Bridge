@@ -3499,6 +3499,7 @@ async function downloadReport(jobId, filename) {
 // ==================== 电机预测性维护 ====================
 const MOTOR_API = '/api/v1/motor';
 let _motorPreviewId = null;
+let _motorCount = null;  // 电机台数（由 /status 加载，报告进度文案用，禁止写死）
 
 async function motorFetch(url, options = {}) {
   const token = getToken();
@@ -3527,6 +3528,7 @@ function loadMotorStatus() {
     if (!r.ok) throw new Error(await motorErr(r));
     return r.json();
   }).then(d => {
+    _motorCount = d.count;
     const el = document.getElementById('motorStatus');
     if (el) el.textContent = '当前电机：' + d.count + ' 台 · 配置备份 ' + (d.backups ? d.backups.length : 0) + ' 份';
   }).catch(e => {
@@ -3625,7 +3627,7 @@ async function generateMotorReport() {
     if (!resp.ok) throw new Error(await motorErr(resp));
     const d = await resp.json();
     const jobId = d.job_id;
-    prog.textContent = '报告生成中，正在扫描历史数据（10 台电机）...';
+    prog.textContent = '报告生成中，正在扫描历史数据（' + (_motorCount ? _motorCount + ' 台电机' : '全部电机') + '）...';
     const timer = setInterval(async () => {
       try {
         const r = await motorFetch(MOTOR_API + '/health/report/' + jobId);

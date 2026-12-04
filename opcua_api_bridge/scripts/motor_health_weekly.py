@@ -824,7 +824,7 @@ def build_html(results, elapsed):
 
         rows_html.append(f"""
 <tr>
-  <td style="font-weight:500;">{r.get('node', r['motor'])}</td>
+  <td style="font-weight:500;">{r.get('label', r['motor'])}<div style="font-size:10px;color:#888;font-weight:400;">{r.get('node', '')}</div></td>
   <td><span style="background:{bg};color:{color};padding:2px 8px;border-radius:4px;font-size:12px;">{level}</span></td>
   <td style="font-size:11px;color:#555;">{configured or '—'}</td>
   <td style="font-size:11px;white-space:nowrap;">{pj_html}</td>
