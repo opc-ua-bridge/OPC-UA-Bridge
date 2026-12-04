@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "description": "由 config/电机测点表.xlsx 导入生成。表格是真相源：表内没有的电机被删除，空单元格 = 该测点不存在。请勿手工编辑本文件，改表格后重新运行导入脚本。",
-  "source_table": "config\\电机测点表.xlsx",
+  "source_table": "config\\tmp_uploads\\motor_319d139275444226.xlsx",
   "node": {
     "ns": 1,
     "prefix": "IIAS_",
@@ -397,6 +397,383 @@
           "label": "电流",
           "node_id": "ns=1;s=IIAS_05A111.PV",
           "short_name": "IIAS_05A111.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "06R11M10",
+      "label": "06R11M10",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIT_06R11A01.PV",
+      "short_name": "IIT_06R11A01.PV",
+      "err_short_name": "IIT_06R11A01.ERR",
+      "speed_short_name": "",
+      "run_short_name": "YL_06R11M10.PV",
+      "points": {
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_06R11M10.PV",
+          "short_name": "YL_06R11M10.PV",
+          "unit": ""
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIT_06R11A01.PV",
+          "short_name": "IIT_06R11A01.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "06R12M10",
+      "label": "06R12M10",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIT_06R12A01.PV",
+      "short_name": "IIT_06R12A01.PV",
+      "err_short_name": "IIT_06R12A01.ERR",
+      "speed_short_name": "",
+      "run_short_name": "YL_06R12M10.PV",
+      "points": {
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_06R12M10.PV",
+          "short_name": "YL_06R12M10.PV",
+          "unit": ""
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIT_06R12A01.PV",
+          "short_name": "IIT_06R12A01.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "06R13M10",
+      "label": "06R13M10",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIT_06R13A01.PV",
+      "short_name": "IIT_06R13A01.PV",
+      "err_short_name": "IIT_06R13A01.ERR",
+      "speed_short_name": "",
+      "run_short_name": "YL_06R13M10.PV",
+      "points": {
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_06R13M10.PV",
+          "short_name": "YL_06R13M10.PV",
+          "unit": ""
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIT_06R13A01.PV",
+          "short_name": "IIT_06R13A01.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "06R14M10",
+      "label": "06R14M10",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIT_06R14A01.PV",
+      "short_name": "IIT_06R14A01.PV",
+      "err_short_name": "IIT_06R14A01.ERR",
+      "speed_short_name": "",
+      "run_short_name": "YL_06R14M10.PV",
+      "points": {
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_06R14M10.PV",
+          "short_name": "YL_06R14M10.PV",
+          "unit": ""
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIT_06R14A01.PV",
+          "short_name": "IIT_06R14A01.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "06R15M10",
+      "label": "06R15M10",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIT_06R15A01.PV",
+      "short_name": "IIT_06R15A01.PV",
+      "err_short_name": "IIT_06R15A01.ERR",
+      "speed_short_name": "",
+      "run_short_name": "YL_06R15M10.PV",
+      "points": {
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_06R15M10.PV",
+          "short_name": "YL_06R15M10.PV",
+          "unit": ""
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIT_06R15A01.PV",
+          "short_name": "IIT_06R15A01.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "06R16M10",
+      "label": "06R16M10",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIT_06R16A01.PV",
+      "short_name": "IIT_06R16A01.PV",
+      "err_short_name": "IIT_06R16A01.ERR",
+      "speed_short_name": "",
+      "run_short_name": "YL_06R16M10.PV",
+      "points": {
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_06R16M10.PV",
+          "short_name": "YL_06R16M10.PV",
+          "unit": ""
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIT_06R16A01.PV",
+          "short_name": "IIT_06R16A01.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "06R17M10",
+      "label": "06R17M10",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIT_06R17A01.PV",
+      "short_name": "IIT_06R17A01.PV",
+      "err_short_name": "IIT_06R17A01.ERR",
+      "speed_short_name": "",
+      "run_short_name": "YL_06R17M10.PV",
+      "points": {
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_06R17M10.PV",
+          "short_name": "YL_06R17M10.PV",
+          "unit": ""
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIT_06R17A01.PV",
+          "short_name": "IIT_06R17A01.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "06R41M10",
+      "label": "06R41M10",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIT_06R41A10.PV",
+      "short_name": "IIT_06R41A10.PV",
+      "err_short_name": "IIT_06R41A10.ERR",
+      "speed_short_name": "",
+      "run_short_name": "YL_06R41M10.PV",
+      "points": {
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_06R41M10.PV",
+          "short_name": "YL_06R41M10.PV",
+          "unit": ""
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIT_06R41A10.PV",
+          "short_name": "IIT_06R41A10.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "06R42M10",
+      "label": "06R42M10",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIT_06R42A10.PV",
+      "short_name": "IIT_06R42A10.PV",
+      "err_short_name": "IIT_06R42A10.ERR",
+      "speed_short_name": "",
+      "run_short_name": "YL_06R42M10.PV",
+      "points": {
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_06R42M10.PV",
+          "short_name": "YL_06R42M10.PV",
+          "unit": ""
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIT_06R42A10.PV",
+          "short_name": "IIT_06R42A10.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "06R43M10",
+      "label": "06R43M10",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIT_06R43A10.PV",
+      "short_name": "IIT_06R43A10.PV",
+      "err_short_name": "IIT_06R43A10.ERR",
+      "speed_short_name": "",
+      "run_short_name": "YL_06R43M10.PV",
+      "points": {
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_06R43M10.PV",
+          "short_name": "YL_06R43M10.PV",
+          "unit": ""
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIT_06R43A10.PV",
+          "short_name": "IIT_06R43A10.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "06R44M10",
+      "label": "06R44M10",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIT_06R44A10.PV",
+      "short_name": "IIT_06R44A10.PV",
+      "err_short_name": "IIT_06R44A10.ERR",
+      "speed_short_name": "",
+      "run_short_name": "YL_06R44M10.PV",
+      "points": {
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_06R44M10.PV",
+          "short_name": "YL_06R44M10.PV",
+          "unit": ""
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIT_06R44A10.PV",
+          "short_name": "IIT_06R44A10.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "06R45M10",
+      "label": "06R45M10",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIT_06R45A10.PV",
+      "short_name": "IIT_06R45A10.PV",
+      "err_short_name": "IIT_06R45A10.ERR",
+      "speed_short_name": "",
+      "run_short_name": "YL_06R45M10.PV",
+      "points": {
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_06R45M10.PV",
+          "short_name": "YL_06R45M10.PV",
+          "unit": ""
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIT_06R45A10.PV",
+          "short_name": "IIT_06R45A10.PV",
+          "unit": "A"
+        }
+      },
+      "has_current": true
+    },
+    {
+      "id": "06R46M10",
+      "label": "06R46M10",
+      "group": "电机",
+      "rated_current_a": 22.3,
+      "rated_speed_rpm": 1480.0,
+      "rated_kw": 11.0,
+      "rated_voltage_v": 380.0,
+      "node_id": "ns=1;s=IIT_06R46A10.PV",
+      "short_name": "IIT_06R46A10.PV",
+      "err_short_name": "IIT_06R46A10.ERR",
+      "speed_short_name": "",
+      "run_short_name": "YL_06R46M10.PV",
+      "points": {
+        "run": {
+          "label": "运行信号",
+          "node_id": "ns=1;s=YL_06R46M10.PV",
+          "short_name": "YL_06R46M10.PV",
+          "unit": ""
+        },
+        "current": {
+          "label": "电流",
+          "node_id": "ns=1;s=IIT_06R46A10.PV",
+          "short_name": "IIT_06R46A10.PV",
           "unit": "A"
         }
       },
