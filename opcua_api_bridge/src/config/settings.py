@@ -107,7 +107,12 @@ class Settings(BaseSettings):
     
     # Grafana 配置（docker-compose 用）
     GRAFANA_PASSWORD: str = "admin"
-    
+
+    # 企业微信群机器人 Webhook key（周度仪表故障报告推送用）。
+    # 推送脚本 scripts/wecom_webhook_push.py 自行读取 .env 的该变量；
+    # 这里声明仅为让 pydantic-settings 加载 .env 时不因 extra_forbidden 报错（2026-12-05）。
+    WECOM_WEBHOOK_KEY: str | None = None
+
     @property
     def is_production(self) -> bool:
         """是否生产环境"""

@@ -64,4 +64,11 @@
 
 - **删除后不留空文件夹（2026-12-04 永久规则18）**：清空文件夹后连空目录一起删，需要时代码 mkdir(exist_ok=True) 会重建；清理后 `find . -type d -empty` 扫一遍。
 
-- **换厂待办随项目改动同步更新（规则19）**：docs/换厂同步项目代办.md 只写 git pull 后仍需现场做的事；能从 git 还原的不写；项目一有改动就更新（尤其删文件后清掉指向已删文件的条目）。
+- **换厂待办随项目改动同步更新（规则19）**：docs/换厂同步项目代办.md 只写 git pull 后仍需现场做的事；能从 git 还原的不写；项目一有改动就更新（尤其删文件后清掉指向已删文件的条目）。**新增/改动文件逐个问"含本厂数据吗？新厂 pull 后直接用会不会错？"**（2026-12-04 漏判 motor_baseline.json 踩坑）。
+
+## 服务重启与配置一致性（2026-12-05 事故）
+
+- **改 Python 源码后必须重启 NSSM 服务才生效**：uvicorn 常驻进程 import 的模块在内存，改源码不影响运行实例。"改了没生效"第一时间查进程启动时间 vs 文件 mtime，别反复改代码。`importlib.reload(weekly)` 只在电机清单同步时触发。
+- **`.env` 新增字段必须同步在 `src/config/settings.py` 的 `Settings` 声明**：pydantic-settings 默认 `extra_forbidden`，任何未声明键 → 启动即 ValidationError → NSSM 服务显示 **PAUSED**（不是 Failed）、无 python 进程。2026-12-05 因 `WECOM_WEBHOOK_KEY` 未声明导致生产服务中断约 2 分钟，已补声明 `WECOM_WEBHOOK_KEY: str | None = None`。
+- **服务 PAUSED 且无 python 进程时，第一动作看 `logs/bridge_stderr.log` 尾部 ValidationError**，别绕去查端口/父进程/NSSM 配置。重启前先本地跑 `from src.config.settings import settings` 预检，通了再停服务。
+- 服务名 `OPCUABridge`（NSSM，`D:\Tools\nssm.exe`）；`/health` 返回 503 在 OPC 服务器断链时是正常退避状态，非服务故障，看 stderr 无新错误 + `Application startup complete` 即服务正常。
