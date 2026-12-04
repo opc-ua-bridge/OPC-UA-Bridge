@@ -1,0 +1,414 @@
+{
+  "version": 3,
+  "baseline_months": [
+    "2026-06",
+    "2026-07",
+    "2026-10"
+  ],
+  "generated_at": "2026-12-04T16:48:53",
+  "note": "固定基线快照（v3 电机×测点）：健康报告各测点漂移以 points[code].base_mean 为锚，不随 365 天滚动清理漂移；新测点数据攒满后在基线管理或跑 motor_baseline_tool.py 固化。单台单测点重置/撤销走看板（仅管理员，历史栈可连续回退）。",
+  "motors": {
+    "05A102": {
+      "points": {
+        "current": {
+          "type": "fixed",
+          "base_mean": 15.8069,
+          "base_sd": 0.5474,
+          "months": {
+            "2026-06": 15.7919,
+            "2026-07": 15.8219
+          },
+          "history": []
+        },
+        "speed": {
+          "type": "fixed",
+          "base_mean": 147.4541,
+          "base_sd": 8.4235,
+          "months": {
+            "2026-10": 147.4541
+          },
+          "history": []
+        }
+      }
+    },
+    "05A103": {
+      "points": {
+        "current": {
+          "type": "fixed",
+          "base_mean": 15.6396,
+          "base_sd": 0.5454,
+          "months": {
+            "2026-06": 15.6293,
+            "2026-07": 15.6499
+          },
+          "history": []
+        },
+        "speed": {
+          "type": "fixed",
+          "base_mean": 147.4466,
+          "base_sd": 8.2708,
+          "months": {
+            "2026-10": 147.4466
+          },
+          "history": []
+        }
+      }
+    },
+    "05A104": {
+      "points": {
+        "current": {
+          "type": "fixed",
+          "base_mean": 12.8746,
+          "base_sd": 0.4153,
+          "months": {
+            "2026-06": 12.872,
+            "2026-07": 12.8772
+          },
+          "history": []
+        },
+        "speed": {
+          "type": "fixed",
+          "base_mean": 147.6711,
+          "base_sd": 10.8385,
+          "months": {
+            "2026-10": 147.6711
+          },
+          "history": []
+        }
+      }
+    },
+    "05A105": {
+      "points": {
+        "current": {
+          "type": "fixed",
+          "base_mean": 15.6259,
+          "base_sd": 0.5548,
+          "months": {
+            "2026-06": 15.6351,
+            "2026-07": 15.6166
+          },
+          "history": []
+        },
+        "speed": {
+          "type": "fixed",
+          "base_mean": 147.417,
+          "base_sd": 10.0017,
+          "months": {
+            "2026-10": 147.417
+          },
+          "history": []
+        }
+      }
+    },
+    "05A106": {
+      "points": {
+        "current": {
+          "type": "fixed",
+          "base_mean": 13.1199,
+          "base_sd": 0.3794,
+          "months": {
+            "2026-06": 13.1358,
+            "2026-07": 13.104
+          },
+          "history": []
+        },
+        "speed": {
+          "type": "fixed",
+          "base_mean": 147.9713,
+          "base_sd": 8.0962,
+          "months": {
+            "2026-10": 147.9713
+          },
+          "history": []
+        }
+      }
+    },
+    "05A107": {
+      "points": {
+        "current": {
+          "type": "fixed",
+          "base_mean": 15.5689,
+          "base_sd": 0.5301,
+          "months": {
+            "2026-06": 15.5734,
+            "2026-07": 15.5645
+          },
+          "history": []
+        },
+        "speed": {
+          "type": "fixed",
+          "base_mean": 147.4944,
+          "base_sd": 8.6546,
+          "months": {
+            "2026-10": 147.4944
+          },
+          "history": []
+        }
+      }
+    },
+    "05A108": {
+      "points": {
+        "current": {
+          "type": "fixed",
+          "base_mean": 12.7176,
+          "base_sd": 0.4104,
+          "months": {
+            "2026-06": 12.74,
+            "2026-07": 12.6952
+          },
+          "history": []
+        },
+        "speed": {
+          "type": "fixed",
+          "base_mean": 147.7537,
+          "base_sd": 8.5388,
+          "months": {
+            "2026-10": 147.7537
+          },
+          "history": []
+        }
+      }
+    },
+    "05A109": {
+      "points": {
+        "current": {
+          "type": "fixed",
+          "base_mean": 16.4279,
+          "base_sd": 0.6064,
+          "months": {
+            "2026-06": 16.4341,
+            "2026-07": 16.4217
+          },
+          "history": []
+        },
+        "speed": {
+          "type": "fixed",
+          "base_mean": 147.2589,
+          "base_sd": 9.4749,
+          "months": {
+            "2026-10": 147.2589
+          },
+          "history": []
+        }
+      }
+    },
+    "05A110": {
+      "points": {
+        "current": {
+          "type": "fixed",
+          "base_mean": 15.557,
+          "base_sd": 0.5637,
+          "months": {
+            "2026-06": 15.5563,
+            "2026-07": 15.5577
+          },
+          "history": []
+        },
+        "speed": {
+          "type": "fixed",
+          "base_mean": 147.5801,
+          "base_sd": 8.2435,
+          "months": {
+            "2026-10": 147.5801
+          },
+          "history": []
+        }
+      }
+    },
+    "05A111": {
+      "points": {
+        "current": {
+          "type": "fixed",
+          "base_mean": 15.5686,
+          "base_sd": 0.5726,
+          "months": {
+            "2026-06": 15.5746,
+            "2026-07": 15.5627
+          },
+          "history": []
+        },
+        "speed": {
+          "type": "fixed",
+          "base_mean": 147.1803,
+          "base_sd": 10.7065,
+          "months": {
+            "2026-10": 147.1803
+          },
+          "history": []
+        }
+      }
+    }
+  },
+  "initial": {
+    "05A102": {
+      "current": {
+        "base_mean": 15.8069,
+        "base_sd": 0.5474,
+        "months": {
+          "2026-06": 15.7919,
+          "2026-07": 15.8219
+        }
+      },
+      "speed": {
+        "base_mean": 147.4541,
+        "base_sd": 8.4235,
+        "months": {
+          "2026-10": 147.4541
+        }
+      }
+    },
+    "05A103": {
+      "current": {
+        "base_mean": 15.6396,
+        "base_sd": 0.5454,
+        "months": {
+          "2026-06": 15.6293,
+          "2026-07": 15.6499
+        }
+      },
+      "speed": {
+        "base_mean": 147.4466,
+        "base_sd": 8.2708,
+        "months": {
+          "2026-10": 147.4466
+        }
+      }
+    },
+    "05A104": {
+      "current": {
+        "base_mean": 12.8746,
+        "base_sd": 0.4153,
+        "months": {
+          "2026-06": 12.872,
+          "2026-07": 12.8772
+        }
+      },
+      "speed": {
+        "base_mean": 147.6711,
+        "base_sd": 10.8385,
+        "months": {
+          "2026-10": 147.6711
+        }
+      }
+    },
+    "05A105": {
+      "current": {
+        "base_mean": 15.6259,
+        "base_sd": 0.5548,
+        "months": {
+          "2026-06": 15.6351,
+          "2026-07": 15.6166
+        }
+      },
+      "speed": {
+        "base_mean": 147.417,
+        "base_sd": 10.0017,
+        "months": {
+          "2026-10": 147.417
+        }
+      }
+    },
+    "05A106": {
+      "current": {
+        "base_mean": 13.1199,
+        "base_sd": 0.3794,
+        "months": {
+          "2026-06": 13.1358,
+          "2026-07": 13.104
+        }
+      },
+      "speed": {
+        "base_mean": 147.9713,
+        "base_sd": 8.0962,
+        "months": {
+          "2026-10": 147.9713
+        }
+      }
+    },
+    "05A107": {
+      "current": {
+        "base_mean": 15.5689,
+        "base_sd": 0.5301,
+        "months": {
+          "2026-06": 15.5734,
+          "2026-07": 15.5645
+        }
+      },
+      "speed": {
+        "base_mean": 147.4944,
+        "base_sd": 8.6546,
+        "months": {
+          "2026-10": 147.4944
+        }
+      }
+    },
+    "05A108": {
+      "current": {
+        "base_mean": 12.7176,
+        "base_sd": 0.4104,
+        "months": {
+          "2026-06": 12.74,
+          "2026-07": 12.6952
+        }
+      },
+      "speed": {
+        "base_mean": 147.7537,
+        "base_sd": 8.5388,
+        "months": {
+          "2026-10": 147.7537
+        }
+      }
+    },
+    "05A109": {
+      "current": {
+        "base_mean": 16.4279,
+        "base_sd": 0.6064,
+        "months": {
+          "2026-06": 16.4341,
+          "2026-07": 16.4217
+        }
+      },
+      "speed": {
+        "base_mean": 147.2589,
+        "base_sd": 9.4749,
+        "months": {
+          "2026-10": 147.2589
+        }
+      }
+    },
+    "05A110": {
+      "current": {
+        "base_mean": 15.557,
+        "base_sd": 0.5637,
+        "months": {
+          "2026-06": 15.5563,
+          "2026-07": 15.5577
+        }
+      },
+      "speed": {
+        "base_mean": 147.5801,
+        "base_sd": 8.2435,
+        "months": {
+          "2026-10": 147.5801
+        }
+      }
+    },
+    "05A111": {
+      "current": {
+        "base_mean": 15.5686,
+        "base_sd": 0.5726,
+        "months": {
+          "2026-06": 15.5746,
+          "2026-07": 15.5627
+        }
+      },
+      "speed": {
+        "base_mean": 147.1803,
+        "base_sd": 10.7065,
+        "months": {
+          "2026-10": 147.1803
+        }
+      }
+    }
+  }
+}

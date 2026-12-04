@@ -349,3 +349,167 @@ def resolve_report(filename: str) -> Path:
     if not path.is_file():
         raise MotorServiceError(404, "报告不存在或已清理")
     return path
+
+
+# --------------------------------------------------------------------------- #
+# 基线管理（2026-12-04 新增：装机基线固化 + 单台重置/撤销，仅管理员）
+# --------------------------------------------------------------------------- #
+BASELINE_PATH = BRIDGE / "config" / "motor_baseline.json"
+# RLock 可重入：reset/undo 持锁跑 analyze，_save_baseline_doc 内部还要拿同一把锁
+_BASELINE_WRITE_LOCK = threading.RLock()
+BASELINE_BACKUP_ROOT = BRIDGE / "_backups"
+
+
+def _load_baseline_doc() -> Dict[str, Any]:
+    """读基线文件并做旧格式→历史栈格式的内存迁移（2026-12-04 重构）。"""
+    if not BASELINE_PATH.exists():
+        raise MotorServiceError(404, "基线文件不存在（尚未固化），请先运行 motor_baseline_tool.py")
+    try:
+        doc = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise MotorServiceError(500, f"基线文件解析失败：{exc}")
+    migrated = {mid: weekly._migrate_entry(e) for mid, e in (doc.get("motors") or {}).items()}
+    doc["motors"] = migrated
+    return doc
+
+
+def _save_baseline_doc(doc: Dict[str, Any]) -> None:
+    """原子写基线文件（tmp + replace），写前把旧文件备份到 _backups/。"""
+    with _BASELINE_WRITE_LOCK:
+        if BASELINE_PATH.exists():
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            bdir = BASELINE_BACKUP_ROOT / f"baseline_reset_{stamp}"
+            bdir.mkdir(parents=True, exist_ok=True)
+            (bdir / BASELINE_PATH.name).write_text(
+                BASELINE_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+        tmp = BASELINE_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(BASELINE_PATH)
+
+
+def baseline_status() -> Dict[str, Any]:
+    """基线现状（每台电机 × 每个测点一行），供看板管理员页面渲染。"""
+    cfg = _load_current_cfg()
+    all_motors = cfg.get("motors") or []
+    try:
+        doc = _load_baseline_doc()
+        motors_doc = doc.get("motors") or {}
+        meta = {"baseline_months": doc.get("baseline_months"),
+                "generated_at": doc.get("generated_at"),
+                "note": doc.get("note")}
+    except MotorServiceError as exc:
+        if exc.status_code != 404:
+            raise
+        motors_doc, meta = {}, {"baseline_months": None, "generated_at": None,
+                                "note": "基线文件不存在（尚未固化）"}
+    items = []
+    for m in all_motors:
+        mid = m["id"]
+        pts_doc = (motors_doc.get(mid) or {}).get("points") or {}
+        try:
+            all_points = weekly.motor_points(m) or {}
+        except Exception:
+            all_points = {}
+        for code, p_ in all_points.items():
+            if code == "run":
+                continue  # 运行信号是开关量（启停统计用），没有漂移基线概念
+            pt = pts_doc.get(code) or {}
+            ini = (doc.get("initial") or {}).get(mid, {}).get(code) or {}
+            cur_type = pt.get("type")
+            items.append({
+                "motor_id": mid,
+                "label": m.get("label") or mid,
+                "code": code,
+                "point_label": p_.get("label") or weekly.CODE_CN.get(code, code),
+                "unit": p_.get("unit", ""),
+                "configured": cur_type == "fixed",
+                "accumulating": cur_type == "accumulating",
+                "baseline_start": pt.get("baseline_start"),
+                "base_mean": pt.get("base_mean"),
+                "base_sd": pt.get("base_sd"),
+                "months": pt.get("months") or {},
+                "can_undo": bool(pt.get("history"))
+                            or bool(ini and (cur_type != "fixed"
+                                             or (pt.get("months") or {}) != (ini.get("months") or {}))),
+            })
+    return {"motors": items, **meta}
+
+
+def baseline_reset_one(motor_id: str, code: str, username: str) -> Dict[str, Any]:
+    """单台单测点重置基线（用户 2026-12-04 确认语义）：设基线起点=今天，从零重新累积。
+
+    历史栈：该测点当前条目压入 history，换成 accumulating 起点；撤销 = 弹栈恢复
+    上一个状态，可一路回退到装机固化。只改基线锚点，不碰任何历史采样数据。
+    """
+    with _BASELINE_WRITE_LOCK:
+        doc = _load_baseline_doc()
+        motors_doc = doc.get("motors") or {}
+        if motor_id not in {m["id"] for m in (weekly.MOTORS or [])}:
+            raise MotorServiceError(404, f"电机 {motor_id} 不在测点表里")
+        entry = motors_doc.setdefault(motor_id, {"points": {}})
+        pts = entry.setdefault("points", {})
+        pt = pts.get(code) or {}
+        start = datetime.now().strftime("%Y-%m-%d")
+        if pt.get("type") == "accumulating":
+            raise MotorServiceError(400,
+                f"{motor_id} 的 {code} 已处于基线重累积状态（起点 {pt.get('baseline_start')}），"
+                "无需再次重置；如要恢复旧基线请点撤销")
+        pt.setdefault("history", []).append({
+            **{kk: v for kk, v in pt.items() if kk != "history"},
+            "action": "重置前基线",
+            "at": datetime.now().isoformat(timespec="seconds"),
+        })
+        pts[code] = {"type": "accumulating", "baseline_start": start,
+                     "history": pt["history"]}
+        doc["generated_at"] = datetime.now().isoformat(timespec="seconds")
+        _save_baseline_doc(doc)
+        weekly.load_baseline(force=True)
+        _audit("baseline_reset", username, motor=motor_id, point=code,
+               baseline_start=start)
+        return {"ok": True, "motor_id": motor_id, "code": code,
+                "baseline_start": start, "accumulating": True,
+                "can_undo": True,
+                "message": (f"{motor_id} 的 {code} 基线起点已设为 {start}：此后每月自动累积，"
+                            "攒满 2 个有效月后报告恢复漂移判级（旧基线可撤销）")}
+
+
+def baseline_undo_one(motor_id: str, code: str, username: str) -> Dict[str, Any]:
+    """撤销该测点上一次操作（历史栈弹栈）；栈空时兜底恢复装机基线锚点。"""
+    with _BASELINE_WRITE_LOCK:
+        doc = _load_baseline_doc()
+        motors_doc = doc.get("motors") or {}
+        entry = motors_doc.get(motor_id) or {}
+        pts = entry.get("points") or {}
+        pt = pts.get(code) or {}
+        hist = pt.get("history") or []
+        ini = (doc.get("initial") or {}).get(motor_id, {}).get(code) or {}
+        if hist:
+            restored = hist.pop()
+        elif ini and (pt.get("type") != "fixed"
+                      or (pt.get("months") or {}) != (ini.get("months") or {})):
+            restored = {"type": "fixed", **ini, "action": "恢复装机基线"}
+        else:
+            raise MotorServiceError(400,
+                f"{motor_id} 的 {code} 已在最初状态（装机基线），无可撤销操作")
+        restored = {kk: v for kk, v in restored.items() if kk not in ("action", "at")}
+        restored["history"] = hist
+        pts[code] = restored
+        doc["generated_at"] = datetime.now().isoformat(timespec="seconds")
+        _save_baseline_doc(doc)
+        weekly.load_baseline(force=True)
+        if restored.get("type") == "fixed":
+            label = (f"{'、'.join((restored.get('months') or {}).keys())} "
+                     f"月均 {restored.get('base_mean')}（固定基线）")
+            mean = restored.get("base_mean")
+        else:
+            label = f"基线起点 {restored.get('baseline_start')}（重累积）"
+            mean = None
+        _audit("baseline_undo", username, motor=motor_id, point=code,
+               restored_mean=mean, restored_start=restored.get("baseline_start"))
+        return {"ok": True, "motor_id": motor_id, "code": code,
+                "base_mean": mean,
+                "months": list((restored.get("months") or {}).keys()),
+                "baseline_start": restored.get("baseline_start"),
+                "accumulating": restored.get("type") == "accumulating",
+                "can_undo": bool(hist) or bool(ini and restored.get("type") != "fixed"),
+                "message": f"{motor_id} 的 {code} 已撤销回：{label}"}

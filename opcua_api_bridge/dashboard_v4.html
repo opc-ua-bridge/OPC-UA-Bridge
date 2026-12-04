@@ -278,6 +278,7 @@ table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
           <button class="btn" onclick="submitTotpConfirm()">确认绑定</button>
         </div>
       </div>
+      <div id="motorBaselineChips" style="display:none;flex-wrap:wrap;gap:6px;align-items:center;margin:-4px 0 10px;font-size:11px"></div>
 
       <div class="acct-err" id="acctSelfErr" style="margin-top:12px"></div>
     </div>
@@ -528,7 +529,8 @@ table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
     基于电流/转速等测点的健康评估（电流漂移、波动、负载率、冲击成分）。判定与周报同源；无数据的测点自动跳过。
   </div>
   <div class="filter-bar" style="flex-wrap:wrap;gap:10px;align-items:center">
-    <button class="btn btn-outline" onclick="openMotorSync()" title="上传最新电机测点表并同步到 motors.json（管理员）">📤 同步电机测点表</button>
+    <button class="btn btn-outline" id="motorSyncBtn" style="display:none" onclick="openMotorSync()" title="上传最新电机测点表并同步到 motors.json（管理员）">📤 同步电机测点表</button>
+    <button class="btn btn-outline" id="motorBaselineBtn" style="display:none" onclick="openMotorBaseline()" title="查看/重置每台电机的电流基线（管理员）">🎚 基线管理</button>
     <button class="btn btn-outline" id="motorGenBtn" onclick="generateMotorReport()" title="扫描历史数据，生成最新电机健康度报告（管理员）">⚡ 生成健康度报告</button>
     <button class="btn btn-outline" onclick="openMotorReports()" title="在线打开或下载所有已生成的电机健康度报告">📂 打开/下载报告</button>
     <span id="motorStatus" style="font-size:12px;color:var(--text2)">当前电机：加载中…</span>
@@ -635,6 +637,45 @@ table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
       <button class="btn" id="motorPreviewBtn" onclick="previewMotorTable()" disabled>预览变更</button>
       <button class="btn" id="motorApplyBtn" onclick="applyMotorTable()" style="display:none">确认同步</button>
     </div>
+  </div>
+</div>
+
+<!-- 电机基线管理弹窗（仅管理员） -->
+<div id="motorBaselineOverlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:220;align-items:center;justify-content:center;padding:16px">
+  <div style="background:var(--panel,#161b22);border:1px solid var(--border);border-radius:12px;width:min(640px,100%);max-height:88vh;overflow:auto;padding:20px">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
+      <h3 style="font-size:16px">🎚 电机基线管理</h3>
+      <button class="modal-close" onclick="closeMotorBaseline()" title="关闭">✕</button>
+    </div>
+    <div style="font-size:11px;color:var(--text2);margin-bottom:12px;line-height:1.6">
+      健康报告各测点的漂移以「基线均值」为锚（原始数据被滚动清理后仍有效）。
+      每台电机的<b>每个测点</b>独立基线（电流/搅拌转速…，基线月份各不相同——测点数据从落库起各自积累）。
+      <b>重置</b> = 该测点基线起点设为今天，从零重新累积，适用于工艺改造、更换电机、大修之后；
+      旧基线可一键<b>撤销</b>。仅管理员可操作，操作留审计记录。重置不删除任何历史采样数据。
+      <span id="motorBaselineMeta" style="display:block;margin-top:4px;color:var(--accent)"></span>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px">
+      <div style="position:relative;flex:1" id="motorBaselineSearchWrap">
+        <input id="motorBaselineSearch" autocomplete="off"
+               placeholder="搜索或勾选电机（可多选），留空显示全部"
+               style="width:100%;font-size:12px;padding:7px 30px 7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);outline:none"
+               oninput="motorBaselineSync()" onfocus="motorBaselineSync()">
+        <button id="motorBaselineArrow" onclick="event.stopPropagation();motorBaselineToggleDrop()"
+                title="展开/收起电机列表"
+                style="position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;border:none;cursor:pointer;color:var(--text2);padding:4px;line-height:0">
+          <span style="display:inline-block;width:7px;height:7px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg) translate(-1px,-1px)"></span>
+        </button>
+        <div id="motorBaselineDrop" onclick="event.stopPropagation()" style="display:none;position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:30;background:var(--panel,#161b22);border:1px solid var(--border);border-radius:8px;overflow:hidden">
+          <div style="display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--border);position:sticky;top:0;background:var(--panel,#161b22)">
+            <span onclick="motorBaselineSelAll()" style="font-size:12px;color:var(--accent);cursor:pointer">全选</span>
+            <span onclick="motorBaselineSelClear()" style="font-size:12px;color:var(--text2);cursor:pointer">清空</span>
+            <span id="motorBaselineSelCount" style="font-size:11px;color:var(--text2);margin-left:auto">已选 0 台</span>
+          </div>
+          <div id="motorBaselineOpts" style="max-height:200px;overflow:auto"></div>
+        </div>
+      </div>
+    </div>
+    <div id="motorBaselineList" style="font-size:12px">加载中…</div>
   </div>
 </div>
 
@@ -1031,6 +1072,11 @@ function applyMeToHeader() {
   if (mgmt) mgmt.style.display = ME.role === 'admin' ? '' : 'none';
   const syncBtn = document.getElementById('btnNodeSync');
   if (syncBtn) syncBtn.style.display = ME.role === 'admin' ? '' : 'none';
+  // 电机面板：测点同步与基线管理仅管理员可见（后端 require_admin 兜底）
+  const motorSync = document.getElementById('motorSyncBtn');
+  if (motorSync) motorSync.style.display = ME.role === 'admin' ? '' : 'none';
+  const motorBaseline = document.getElementById('motorBaselineBtn');
+  if (motorBaseline) motorBaseline.style.display = ME.role === 'admin' ? '' : 'none';
 }
 
 async function refreshMe() {
@@ -3671,6 +3717,207 @@ async function downloadMotorReport(filename) {
     toast('报告已下载');
   } catch (e) {
     toast('下载失败：' + e.message);
+  }
+}
+
+// ==================== 电机基线管理（仅管理员） ====================
+let _baselineRows = [];   // 最近一次 status 数据缓存（筛选在本地做，免重复请求）
+
+function openMotorBaseline() {
+  if (!ME || ME.role !== 'admin') { toast('需要管理员权限'); return; }
+  document.getElementById('motorBaselineOverlay').style.display = 'flex';
+  renderMotorBaseline();
+}
+function closeMotorBaseline() { document.getElementById('motorBaselineOverlay').style.display = 'none'; }
+
+async function renderMotorBaseline() {
+  const box = document.getElementById('motorBaselineList');
+  const meta = document.getElementById('motorBaselineMeta');
+  box.innerHTML = '加载中…';
+  try {
+    const resp = await motorFetch(MOTOR_API + '/baseline');
+    if (!resp.ok) throw new Error(await motorErr(resp));
+    const d = await resp.json();
+    _baselineRows = d.motors || [];
+    meta.textContent = '基线月：' + (d.baseline_months ? d.baseline_months.join('、') : '—')
+      + '　生成于：' + (d.generated_at || '—');
+    motorBaselineSync();
+  } catch (e) {
+    box.innerHTML = '<div style="padding:14px;color:var(--red)">加载失败：' + esc(e.message) + '</div>';
+  }
+}
+
+const _baselineSel = new Set();   // 勾选的电机集合（空 = 显示全部）
+
+const _MB_UNIQUE = () => {
+  const seen = new Set();
+  return _baselineRows.filter(m => {
+    if (seen.has(m.motor_id)) return false;
+    seen.add(m.motor_id);
+    return true;
+  });
+};
+
+function motorBaselineRenderChips() {
+  const box = document.getElementById('motorBaselineChips');
+  if (!box) return;
+  if (!_baselineSel.size) { box.style.display = 'none'; box.innerHTML = ''; return; }
+  box.style.display = 'flex';
+  box.innerHTML = '<span style="color:var(--text2)">已选：</span>' + [..._baselineSel].map(mid =>
+    '<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 6px 3px 9px;border:1px solid var(--border);border-radius:12px;background:var(--bg);color:var(--text)">'
+    + esc(mid)
+    + '<span onclick="event.stopPropagation();motorBaselineToggleSel(\'' + mid + '\')" title="移除" '
+    + 'style="cursor:pointer;color:var(--text2);font-size:13px;line-height:1;padding:0 2px">×</span></span>'
+  ).join('') + '<span onclick="motorBaselineSelClear()" style="color:var(--accent);cursor:pointer;margin-left:2px">清空</span>';
+}
+
+function motorBaselineSync() {
+  motorBaselineRenderDrop();
+  motorBaselineRenderChips();
+  renderMotorBaselineTable();
+}
+
+function motorBaselineRenderDrop() {
+  const kw = (document.getElementById('motorBaselineSearch')?.value || '').trim().toLowerCase();
+  const opts = document.getElementById('motorBaselineOpts');
+  const cnt = document.getElementById('motorBaselineSelCount');
+  if (cnt) cnt.textContent = '已选 ' + _baselineSel.size + ' 台';
+  if (!opts) return;
+  const matched = _MB_UNIQUE().filter(m =>
+    !kw || (m.motor_id || '').toLowerCase().includes(kw) || (m.label || '').toLowerCase().includes(kw));
+  if (!matched.length) {
+    opts.innerHTML = '<div style="padding:10px;font-size:12px;color:var(--text2)">没有匹配的电机</div>';
+    return;
+  }
+  opts.innerHTML = matched.map(m => {
+    const checked = _baselineSel.has(m.motor_id);
+    const box = 'display:inline-flex;width:14px;height:14px;border:1px solid var(--border);border-radius:3px;'
+      + 'align-items:center;justify-content:center;font-size:10px;line-height:1;'
+      + (checked ? 'background:var(--accent);border-color:var(--accent);color:#fff' : 'background:transparent;color:transparent');
+    return '<div onclick="event.stopPropagation();motorBaselineToggleSel(\'' + m.motor_id + '\')" style="display:flex;align-items:center;gap:10px;padding:8px 12px;font-size:12px;cursor:pointer;border-bottom:1px solid var(--border)" '
+      + 'onmouseover="this.style.background=\'var(--bg)\'" onmouseout="this.style.background=\'transparent\'">'
+      + '<span style="' + box + '">✓</span>'
+      + '<span style="color:var(--text);font-weight:500">' + esc(m.motor_id) + '</span>'
+      + (m.label && m.label !== m.motor_id ? '<span style="color:var(--text2)">' + esc(m.label) + '</span>' : '')
+      + '</div>';
+  }).join('');
+}
+
+function motorBaselineToggleDrop() {
+  const d = document.getElementById('motorBaselineDrop');
+  if (!d) return;
+  const show = d.style.display !== 'block';
+  d.style.display = show ? 'block' : 'none';
+  if (show) motorBaselineRenderDrop();
+}
+
+function motorBaselineToggleSel(mid) {
+  if (_baselineSel.has(mid)) _baselineSel.delete(mid);
+  else _baselineSel.add(mid);
+  motorBaselineSync();
+}
+
+function motorBaselineSelAll() {
+  const kw = (document.getElementById('motorBaselineSearch')?.value || '').trim().toLowerCase();
+  _MB_UNIQUE().filter(m =>
+    !kw || (m.motor_id || '').toLowerCase().includes(kw) || (m.label || '').toLowerCase().includes(kw)
+  ).forEach(m => _baselineSel.add(m.motor_id));
+  motorBaselineSync();
+}
+
+function motorBaselineSelClear() {
+  _baselineSel.clear();
+  motorBaselineSync();
+}
+
+function motorBaselineCloseDrop() {
+  const d = document.getElementById('motorBaselineDrop');
+  if (d) d.style.display = 'none';
+}
+
+// 点击弹窗外其他区域时关闭下拉（只挂一次）
+document.addEventListener('click', (ev) => {
+  const wrap = document.getElementById('motorBaselineSearchWrap');
+  if (wrap && !wrap.contains(ev.target)) motorBaselineCloseDrop();
+});
+
+function renderMotorBaselineTable() {
+  const box = document.getElementById('motorBaselineList');
+  const kw = (document.getElementById('motorBaselineSearch')?.value || '').trim().toLowerCase();
+  const rows = _baselineSel.size
+    ? _baselineRows.filter(m => _baselineSel.has(m.motor_id))              // 勾选集合优先
+    : (kw ? _baselineRows.filter(m =>                                     // 无勾选时：搜索词直接过滤表格
+          (m.motor_id || '').toLowerCase().includes(kw)
+          || (m.label || '').toLowerCase().includes(kw))
+          : _baselineRows);
+  if (!rows.length) {
+    box.innerHTML = '<div style="padding:14px;color:var(--text2)">没有匹配「'
+      + esc(_baselineSel.size ? '已选电机' : kw) + '」的电机</div>';
+    return;
+  }
+  let html = '<div style="max-height:56vh;overflow:auto">'
+    + '<table style="width:100%;border-collapse:collapse;font-size:12px">'
+    + '<tr style="color:var(--text2);text-align:left">'
+    + '<th style="padding:6px 4px">电机</th><th style="padding:6px 4px">测点</th>'
+    + '<th style="padding:6px 4px">基线月份</th>'
+    + '<th style="padding:6px 4px">基线均值</th><th style="padding:6px 4px">操作</th></tr>';
+  rows.forEach(m => {
+      let stateTxt, meanTxt;
+      if (m.accumulating) {
+        stateTxt = '重累积中（自 ' + esc(m.baseline_start || '') + '，每月自动累积）';
+        meanTxt = '累积中';
+      } else if (m.configured) {
+        stateTxt = Object.keys(m.months || {}).join('、') || '—';
+        meanTxt = (m.base_mean != null ? m.base_mean.toFixed(2) : '—') + (m.unit ? ' ' + esc(m.unit) : '');
+      } else {
+        stateTxt = '—';
+        meanTxt = '未固化';
+      }
+      const undoBtn = m.can_undo
+        ? '<button class="btn btn-outline" onclick="undoMotorBaseline(\'' + m.motor_id + '\',\'' + m.code + '\')" title="恢复上一次基线">撤销重置</button>'
+        : '<span style="color:var(--text2)" title="该测点没有重置记录">—</span>';
+      html += '<tr style="border-top:1px solid var(--border)">'
+        + '<td style="padding:8px 4px">' + esc(m.label) + '</td>'
+        + '<td style="padding:8px 4px">' + esc(m.point_label) + '</td>'
+        + '<td style="padding:8px 4px">' + stateTxt + '</td>'
+        + '<td style="padding:8px 4px">' + meanTxt + '</td>'
+        + '<td style="padding:8px 4px;white-space:nowrap">'
+        + '<button class="btn btn-outline" onclick="resetMotorBaseline(\'' + m.motor_id + '\',\'' + m.code + '\')" title="设该测点基线起点=今天，之后每月自动累积">重置</button> '
+        + undoBtn + '</td></tr>';
+    });
+    html += '</table></div>';
+    box.innerHTML = html;
+}
+
+async function resetMotorBaseline(motorId, code) {
+  const ok = await uiConfirm(
+    '电机 ' + motorId + ' 的「' + code + '」基线起点将设为今天：此后每月自动累积新基线，'
+    + '攒满 2 个有效月后报告恢复漂移判级。\n'
+    + '适用于工艺改造、更换电机、大修之后；重置前的旧基线可撤销。',
+    '重置基线：' + motorId + ' · ' + code);
+  if (!ok) return;
+  try {
+    const resp = await motorFetch(MOTOR_API + '/baseline/' + motorId + '/' + code + '/reset', { method: 'POST' });
+    const d = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(d.detail || await motorErr(resp));
+    toast(d.message || '基线已重置');
+    renderMotorBaseline();
+  } catch (e) {
+    toast('重置失败：' + e.message);
+  }
+}
+
+async function undoMotorBaseline(motorId, code) {
+  const ok = await uiConfirm('恢复电机 ' + motorId + ' 的「' + code + '」上一次基线？', '撤销基线重置');
+  if (!ok) return;
+  try {
+    const resp = await motorFetch(MOTOR_API + '/baseline/' + motorId + '/' + code + '/undo', { method: 'POST' });
+    const d = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(d.detail || await motorErr(resp));
+    toast(d.message || '已撤销');
+    renderMotorBaseline();
+  } catch (e) {
+    toast('撤销失败：' + e.message);
   }
 }
 

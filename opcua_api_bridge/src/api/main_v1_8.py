@@ -1728,6 +1728,38 @@ async def motor_health_report_download(filename: str,
                          media_type="text/html; charset=utf-8")
 
 
+# ==================== 基线管理（仅管理员；2026-12-04 新增） ====================
+
+@app.get("/api/v1/motor/baseline", tags=["电机维护"],
+         summary="基线现状（每台电机一条，仅管理员）")
+async def motor_baseline_status(user: Dict[str, Any] = Depends(require_admin)):
+    return _motor_service().baseline_status()
+
+
+@app.post("/api/v1/motor/baseline/{motor_id}/{code}/reset", tags=["电机维护"],
+          summary="单台单测点重置基线（设基线起点=今天从零累积，旧基线可撤销，仅管理员）")
+async def motor_baseline_reset(motor_id: str, code: str,
+                               user: Dict[str, Any] = Depends(require_admin)):
+    svc = _motor_service()
+    try:
+        return await asyncio.to_thread(svc.baseline_reset_one, motor_id, code,
+                                       user["username"])
+    except svc.MotorServiceError as e:
+        raise HTTPException(e.status_code, e.message)
+
+
+@app.post("/api/v1/motor/baseline/{motor_id}/{code}/undo", tags=["电机维护"],
+          summary="撤销该测点上一次基线操作（历史栈弹栈，栈空兜底恢复装机基线，仅管理员）")
+async def motor_baseline_undo(motor_id: str, code: str,
+                              user: Dict[str, Any] = Depends(require_admin)):
+    svc = _motor_service()
+    try:
+        return await asyncio.to_thread(svc.baseline_undo_one, motor_id, code,
+                                       user["username"])
+    except svc.MotorServiceError as e:
+        raise HTTPException(e.status_code, e.message)
+
+
 # 启动说明
 if __name__ == "__main__":
     import uvicorn

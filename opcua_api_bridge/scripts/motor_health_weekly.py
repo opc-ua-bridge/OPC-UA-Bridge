@@ -50,6 +50,72 @@ REPORT_DIR = BASE_DIR / "reports"
 MOTOR_CFG = load_motor_config()
 MOTORS = MOTOR_CFG["motors"]
 STOP_MAX = MOTOR_CFG["stopped_threshold_a"]
+
+# ── 固定基线（2026-12-04 新增）───────────────────────────────
+# 装机基线快照 config/motor_baseline.json（由 motor_baseline_tool.py 生成）。
+# 存在时电流漂移/波动以固定基线为锚，不随 365 天滚动清理漂移；
+# 缺文件或该电机未固化时回退原"月度序列前后段"相对切分（换厂新库自动走此路径）。
+BASELINE_PATH = BASE_DIR / "config" / "motor_baseline.json"
+_baseline_cache = None
+
+
+def _migrate_entry(e: dict) -> dict:
+    """旧格式 → v3 格式 {points:{code:条目}, ...}（2026-12-04 电机×测点基线）。
+
+    v2：{current:{type,...}, history:[...]}（电流单测点）
+    v1：{base_mean/baseline_start 平铺 + previous}
+    迁移规则：v2 的 current 条目 → points["current"]（history 随条目走）。
+    """
+    if not isinstance(e, dict):
+        return {"points": {}, "history": []}
+    if "points" in e:
+        return e
+    # v2：current 条目 + 单层 history
+    cur = e.get("current") or {}
+    hist = e.get("history") or []
+    if not cur and (e.get("base_mean") is not None or e.get("baseline_start")):
+        # v1 平铺
+        if e.get("base_mean") is not None:
+            cur = {"type": "fixed", "base_mean": e["base_mean"],
+                   "base_sd": e.get("base_sd"), "months": e.get("months") or {}}
+        else:
+            cur = {"type": "accumulating", "baseline_start": e["baseline_start"]}
+        p = e.get("previous") or {}
+        if p.get("base_mean") is not None:
+            hist.append({"type": "fixed", "base_mean": p["base_mean"],
+                         "base_sd": p.get("base_sd"), "months": p.get("months") or {},
+                         "action": "重置前基线"})
+        elif p.get("baseline_start"):
+            hist.append({"type": "accumulating", "baseline_start": p["baseline_start"],
+                         "action": "重置前基线起点"})
+    points = {}
+    if cur:
+        points["current"] = {**cur, "history": list(hist)}
+    return {"points": points, "history": list(hist)}
+
+
+def load_baseline(force: bool = False) -> dict:
+    """读基线文件 → {motor_id: {code: 测点基线条目}}（judge 按 code 取用）。
+
+    测点条目形态：{"type":"fixed","base_mean",...,"months","history"}（装机固化）或
+    {"type":"accumulating","baseline_start",...}（看板重置，从零累积）。
+    该测点未固化/不存在 → 不含该 code，判据回退相对切分/绝对阈值。
+    """
+    global _baseline_cache
+    if _baseline_cache is None or force:
+        try:
+            doc = json.loads(BASELINE_PATH.read_text(encoding="utf-8")) or {}
+            out = {}
+            for mid, e in (doc.get("motors") or {}).items():
+                pts = _migrate_entry(e).get("points") or {}
+                # 历史栈在条目内部，judge 只取判级字段
+                out[mid] = {code: {kk: v for kk, v in pt.items() if kk != "history"}
+                            for code, pt in pts.items() if pt}
+            _baseline_cache = out
+        except Exception:
+            _baseline_cache = {}
+    return _baseline_cache
+
 # 测点 code -> 展示名（以 motors.json 的 kinds.label 为准；speed 是搅拌转速，不是电机转速）
 KIND_CFG = MOTOR_CFG.get("kinds") or {}
 CODE_CN = {v.get("code"): (v.get("label") or k)
@@ -453,39 +519,90 @@ def _load_grade(load):
     return "严重异常", "＞110%"
 
 
-def judge_current(r):
-    """电流评级：漂移/波动/负载率/冲击四条，每条输出 4 档量化结论。"""
+def judge_current(r, baseline: dict | None = None):
+    """电流评级：漂移/波动/负载率/冲击四条，每条输出 4 档量化结论。
+
+    baseline（config/motor_baseline.json 该电机的 current 条目）三种形态：
+    ① {"type":"accumulating","baseline_start":"2026-12-04"} 基线重累积（看板"重置"
+       产生）——只用起点之后的有效月，不足 2 个月漂移/波动不判级、显示"累积中"；
+    ② {"type":"fixed","base_mean","base_sd","months"} 固定基线（装机固化）
+       ——不随 365 天滚动清理漂移；
+    ③ None 相对切分（原逻辑，换厂新库自动走此路径）。
+    """
     if not r or not r.get("monthly"):
         return "无数据", ["表不存在或无有效数据"]
 
     reasons, level = [], "正常"
     m = r["monthly"]
-    # 基线与现值均取前/后 2 个月的均值（≥4 个月时），避免单月噪声主导
-    k = 2 if len(m) >= 4 else 1
-    base_mean = sum(x["run_mean"] for x in m[:k]) / k
-    base_sd = sum(x["run_sd"] for x in m[:k]) / k
-    last_mean = sum(x["run_mean"] for x in m[-k:]) / k
-    last_sd = sum(x["run_sd"] for x in m[-k:]) / k
+    fixed = baseline or {}
+    start = (fixed.get("baseline_start") or "")[:7]     # "2026-12-04" -> "2026-12"
+    fixed_mean = fixed.get("base_mean")
+    fixed_sd = fixed.get("base_sd")
+    accumulating = bool(start)
+
+    if accumulating:
+        # 基线重累积模式（看板"重置"产生）：只认起点之后的有效月，
+        # 起点前数据与大修/工艺改造前的旧工况相关，全部不再参与基线
+        m_after = [x for x in m if x["month"] >= start]
+        enough = len(m_after) >= 2
+        k = 2 if len(m_after) >= 4 else 1
+        base_mean = (sum(x["run_mean"] for x in m_after[:k]) / k) if enough else None
+        base_sd = (sum(x["run_sd"] for x in m_after[:k]) / k) if enough else None
+        last_mean = (sum(x["run_mean"] for x in m_after[-k:]) / k) if enough else None
+        last_sd = (sum(x["run_sd"] for x in m_after[-k:]) / k) if enough else None
+        base_months = "、".join(x["month"] for x in m_after[:k]) if enough else ""
+        last_months = "、".join(x["month"] for x in m_after[-k:]) if enough else ""
+        cmp_txt = (f"｜ 重置基线 {base_months}（{base_mean:.2f}A）→ 后段 {last_months}"
+                   if enough else "")
+    elif fixed_mean:
+        # 固定基线模式：基线来自 motor_baseline.json（装机基线固化），
+        # 原始数据被 365 天滚动清理不影响
+        fixed_label = fixed.get("months_label") or (
+            "、".join(fixed.get("months") or {}) if fixed.get("months") else "")
+        last_k = 2 if len(m) >= 4 else 1
+        base_mean = fixed_mean
+        base_sd = fixed_sd
+        last_mean = sum(x["run_mean"] for x in m[-last_k:]) / last_k
+        last_sd = sum(x["run_sd"] for x in m[-last_k:]) / last_k
+        last_months = "、".join(str(x["month"]) for x in m[-last_k:])
+        cmp_txt = f"｜ 固定基线 {fixed_label}（{base_mean:.2f}A）→ 后段 {last_months}"
+        # 固定基线不存在"前后段同月"问题，有 1 个月数据即可判
+        enough = len(m) >= 1
+        k = last_k
+    else:
+        # 相对切分模式（原逻辑）：基线与现值均取前/后 2 个月的均值（≥4 个月时），
+        # 避免单月噪声主导
+        k = 2 if len(m) >= 4 else 1
+        base_mean = sum(x["run_mean"] for x in m[:k]) / k
+        base_sd = sum(x["run_sd"] for x in m[:k]) / k
+        base_months = "、".join(str(x["month"]) for x in m[:k])
+        last_mean = sum(x["run_mean"] for x in m[-k:]) / k
+        last_sd = sum(x["run_sd"] for x in m[-k:]) / k
+        last_months = "、".join(str(x["month"]) for x in m[-k:])
+        cmp_txt = f"｜ 前段基线 {base_months} → 后段 {last_months}"
+        # 数据不足门禁：只有 1 个有效月时前后段是同一份数据，对比无意义，
+        # 不能报 0.0% 判"稳定"。漂移/波动跳过判级，只给提示。
+        enough = len(m) >= 2
     r["base_mean"], r["last_mean"] = base_mean, last_mean
-    # 统一的对比标注格式：（前段基线 X → 后段 Y），括号里写明各取哪几个月
-    base_months = "、".join(str(x["month"]) for x in m[:k])
-    last_months = "、".join(str(x["month"]) for x in m[-k:])
-    cmp_txt = f"｜ 前段基线 {base_months} → 后段 {last_months}"
-    # 数据不足门禁：只有 1 个有效月时前后段是同一份数据，对比无意义，
-    # 不能报 0.0% 判"稳定"。漂移/波动跳过判级，只给提示。
-    enough = len(m) >= 2
+    acc_note = (f"基线重累积中（自 {fixed['baseline_start']}，"
+                f"已有 {len(m_after)} 个有效月，需 ≥2 个月）") if accumulating else ""
 
     # 1) 电流漂移
-    drift = (last_mean - base_mean) / base_mean * 100 if base_mean else 0
-    if not enough:
-        reasons.append(f"电流漂移 仅 {len(m)} 个月有效数据，无法前后段对比（需 ≥2 个月）")
+    if accumulating and not enough:
+        reasons.append(f"电流漂移 {acc_note}，暂不判级（正常）")
     else:
-        grade, span = _grade(abs(drift), (2.0, 3.5, 5.0), ("|Δ|＜2%", "2%~3.5%", "3.5%~5%", "≥5%"))
-        level = _raise_level(level, grade)
-        reasons.append(f"电流漂移 {drift:+.2f}%（{grade}，{span}）{cmp_txt}{_GRADE_ACT[grade]}")
+        drift = (last_mean - base_mean) / base_mean * 100 if base_mean else 0
+        if not enough:
+            reasons.append(f"电流漂移 仅 {len(m)} 个月有效数据，无法前后段对比（需 ≥2 个月）")
+        else:
+            grade, span = _grade(abs(drift), (2.0, 3.5, 5.0), ("|Δ|＜2%", "2%~3.5%", "3.5%~5%", "≥5%"))
+            level = _raise_level(level, grade)
+            reasons.append(f"电流漂移 {drift:+.2f}%（{grade}，{span}）{cmp_txt}{_GRADE_ACT[grade]}")
 
     # 2) 波动增长
-    if not enough:
+    if accumulating and not enough:
+        reasons.append(f"电流波动 {acc_note}，暂不判级（正常）")
+    elif not enough:
         reasons.append(f"电流波动 仅 {len(m)} 个月有效数据，无法前后段对比（需 ≥2 个月）")
     elif base_sd:
         sd_growth = (last_sd - base_sd) / base_sd * 100
@@ -534,11 +651,15 @@ def judge_current(r):
 judge = judge_current
 
 
-def judge_series(code, item, thr):
+def judge_series(code, item, thr, baseline: dict | None = None):
     """单个非电流测点独立判级 → (level, reasons)；无数据/未启用 → None（自动跳过）。
 
     mode=absolute：比较 |现值 - baseline| 与 关注/预警 分界（振动/温度/频率）。
-    mode=relative：比较相对自身基线的漂移百分比（搅拌转速，防误报）。
+                    这类测点的"基准"是 thresholds 里的绝对参考值，不依赖历史数据，
+                    365 天滚动清理不影响，无需固化。
+    mode=relative：相对自身基线的漂移百分比（搅拌转速，防误报）。baseline 为该测点的
+                    固定基线条目（type=fixed/accumulating）时以它为锚；None 时回退
+                    月度序列前后段相对切分。
     判据取"后段月均 last_mean"而非历史最大值，避免单点尖峰误报。
     """
     if not thr or not thr.get("enabled", True):
@@ -557,16 +678,47 @@ def judge_series(code, item, thr):
     level, reasons = "正常", []
 
     if thr.get("mode", "absolute") == "relative":
-        # 相对漂移（搅拌转速）：与自身基线比，取后段月均漂移绝对值
-        d = s.get("drift_pct")
-        if d is None:
-            return None
+        fixed = baseline or {}
+        ftype = fixed.get("type")
+        s_monthly = s.get("monthly") or []
+        if ftype == "accumulating":
+            # 基线重累积模式：只认起点之后的有效月
+            start = (fixed.get("baseline_start") or "")[:7]
+            m_after = [x for x in s_monthly if x["month"] >= start]
+            if len(m_after) < 2:
+                reasons.append(f"[{label}] 基线重累积中（自 {fixed.get('baseline_start')}，"
+                               f"已有 {len(m_after)} 个有效月，需 ≥2 个月），暂不判级（正常）")
+                return "正常", reasons
+            k = 2 if len(m_after) >= 4 else 1
+            base_mean = sum(x["mean"] for x in m_after[:k]) / k
+            d = (sum(x["mean"] for x in m_after[-k:]) / k - base_mean) / base_mean * 100
+            bm = "、".join(x["month"] for x in m_after[:k])
+            lm = "、".join(x["month"] for x in m_after[-k:])
+            cmp_txt = f"｜ 重置基线 {bm}（{base_mean:.1f}{unit}）→ 后段 {lm}"
+            n_month = len(m_after)
+        elif ftype == "fixed" and fixed.get("base_mean"):
+            # 固定基线模式：锚点来自 motor_baseline.json，原始数据被清理不影响
+            B = fixed["base_mean"]
+            last_mean = s.get("last_mean")
+            if last_mean is None or not B:
+                return None
+            d = (last_mean - B) / B * 100
+            bm = fixed.get("months_label") or "、".join((fixed.get("months") or {}).keys())
+            lm = s.get("last_months") or ""
+            cmp_txt = f"｜ 固定基线 {bm}（{B:.1f}{unit}）→ 后段 {lm}"
+            n_month = len(s_monthly)
+        else:
+            # 相对切分（原逻辑）
+            d = s.get("drift_pct")
+            if d is None:
+                return None
+            bm, lm = s.get("base_months") or "", s.get("last_months") or ""
+            cmp_txt = f"｜ 前段基线 {bm} → 后段 {lm}" if bm and lm else ""
+            n_month = len(s_monthly)
         ad = abs(d)
-        bm, lm = s.get("base_months") or "", s.get("last_months") or ""
-        cmp_txt = f"｜ 前段基线 {bm} → 后段 {lm}" if bm and lm else ""
         # 有效月份 < 2 时前后段是同一份数据，0% 是假象，不能判"稳定"
-        n_month = len(s.get("monthly") or [])
-        if n_month < 2:
+        # （固定基线模式不受此限：锚点是独立数值，1 个月数据即可判）
+        if n_month < 2 and ftype is None:
             reasons.append(f"[{label}] 仅 {n_month} 个月有效数据，无法前后段对比（需 ≥2 个月）")
             return "无数据", reasons
         mid = (lo + hi) / 2
@@ -587,14 +739,15 @@ def judge_series(code, item, thr):
     return level, reasons
 
 
-def judge_all(r, thresholds=None):
+def judge_all(r, thresholds=None, baseline: dict | None = None):
     """综合评级：电流 5 条规则 + 各测点独立判级 → 最差胜出。
 
-    电流结果逐字沿用 judge_current；无数据/未启用的测点自动跳过，故当前数据
-    状态下（频率/振动/温度无历史）报告评级与改造前完全一致。
+    baseline = 该电机的测点基线字典 {code: 条目}（load_baseline().get(motor_id)）：
+    "current" 给 judge_current，其余 code 给 judge_series。
     """
     thresholds = thresholds if thresholds is not None else THRESHOLDS
-    cur_level, cur_reasons = judge_current(r)          # 电流规则零改动
+    baseline = baseline or {}
+    cur_level, cur_reasons = judge_current(r, baseline.get("current"))
     reasons = list(cur_reasons)
     per_point = {"current": {"level": cur_level,
                              "reasons": cur_reasons,
@@ -605,7 +758,7 @@ def judge_all(r, thresholds=None):
         thr = thresholds.get(code)
         if not thr:                                     # 无阈值配置 → 忽略该测点
             continue
-        result = judge_series(code, item, thr)
+        result = judge_series(code, item, thr, baseline.get(code))
         if result is None:                              # 无数据/未启用 → 不参与评级
             per_point[code] = {"level": "无数据", "reasons": [], "label": item.get("label") or code}
             continue
@@ -634,7 +787,8 @@ def build_html(results, elapsed):
     for r in results:
         if not r:
             continue
-        level, reasons = judge_all(r, THRESHOLDS)
+        level, reasons = judge_all(r, THRESHOLDS,
+                                   baseline=load_baseline().get(r.get("motor")))
         r["level"] = level
         if level == "正常": normal += 1
         elif level == "轻微异常": mild += 1
