@@ -241,6 +241,8 @@ def create_preview(data: bytes, filename: str, username: str,
     for issue in diag.get("sheet_name_issues", []):
         if "非法字符" not in issue:
             warns.append(issue)
+    for dup in diag.get("duplicate_nodes", []):
+        warns.append(dup)
     if diag.get("rejected"):
         sample = list(diag["rejected"].items())[:8]
         warns.append("有 %d 类值不符合点位格式被拒绝，样例：%s"

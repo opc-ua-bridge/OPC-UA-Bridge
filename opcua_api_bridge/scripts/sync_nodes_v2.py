@@ -176,7 +176,7 @@ def read_table(path, rules=None, with_diagnostics=False):
     rejected = Counter()
     diagnostics = {
         'sheets': {}, 'rejected': {}, 'unregistered_kinds': [],
-        'unregistered_suffixes': [], 'sheet_name_issues': [],
+        'unregistered_suffixes': [], 'sheet_name_issues': [], 'duplicate_nodes': [],
         'counts': {'pv': 0, 'err': 0, 'unit': 0, 'ignored_columns': 0},
     }
 
@@ -242,6 +242,12 @@ def read_table(path, rules=None, with_diagnostics=False):
                 else:
                     rejected[err_id] += 1
 
+        # 重复位号只订阅一次（write_nodes 会保序去重），但要提示用户表格有重复行
+        for node, n in Counter(pv).items():
+            if n > 1:
+                diagnostics['duplicate_nodes'].append(
+                    'sheet「%s」位号「%s」重复 %d 行，已自动去重只订阅 1 次'
+                    % (name, node, n))
         groups[name] = {'pv': pv, 'err': err, 'unit': unit, 'desc': desc}
     wb.close()
 
@@ -464,7 +470,14 @@ def write_nodes(groups, only_groups=None, cur=None, keep_extra=None, only_nodes=
         lines.append('    %r: {' % gname)
         lines.append('        "order": %d,' % idx)
         lines.append('        "pv": [')
+        # 同一位号在表格中重复出现时只订阅一次：active_nodes() 按 pv 列表逐行
+        # append、不去重，而 web 预览的 new_count 用 set 去重，两边口径不一致
+        # 会导致写后校验失败（期望去重数、实际含重复）。此处保序去重统一口径。
+        seen_pv = set()
         for pv in g['pv']:
+            if pv in seen_pv:
+                continue
+            seen_pv.add(pv)
             lines.append('            %r,' % pv)
         lines.append('        ],')
         lines.append('        "err": {')
