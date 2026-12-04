@@ -18,7 +18,7 @@ import logging
 import os
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional, Dict, Any, List, Set
 
@@ -315,6 +315,7 @@ class OPCUAClient:
         self._flush_task: Optional[asyncio.Task] = None
         self._heartbeat_task: Optional[asyncio.Task] = None
         self._cloud_sync_task: Optional[asyncio.Task] = None
+        self._retention_task: Optional[asyncio.Task] = None
         self._running = False
         self._last_collect_time: Optional[float] = None
 
@@ -421,6 +422,11 @@ class OPCUAClient:
         # 启动活性探测（区分「数据静止」与「真断链」，避免误判重连）
         self._alive_task = asyncio.create_task(self._alive_probe_loop())
 
+        # 启动历史数据保留清理（每天 03:30 删超过保留期的旧数据，滚动 365 天窗口）
+        self._retention_task = asyncio.create_task(self._retention_loop())
+        logger.info("history_retention_task_started",
+                    retention_days=self.history_db.retention_days)
+
         # 启动采集循环
         self._collect_task = asyncio.create_task(self._collect_loop())
         logger.info("adaptive_collect_started", mode="default_subscribe",
@@ -467,6 +473,56 @@ class OPCUAClient:
             except asyncio.CancelledError:
                 pass
             self._cloud_sync_task = None
+
+        # 取消历史数据保留清理任务
+        if self._retention_task and not self._retention_task.done():
+            self._retention_task.cancel()
+            try:
+                await self._retention_task
+            except asyncio.CancelledError:
+                pass
+            self._retention_task = None
+
+    async def _retention_loop(self):
+        """历史数据保留清理（每日 03:30 低峰执行一次）。
+
+        用户口径（2026-12-04 确认）：滚动 365 天窗口——始终保留最近
+        HISTORY_RETENTION_DAYS 天的数据，超过窗口的最早数据删除；
+        数据不满窗口时删除量为 0，即「从有数据那天算起保留 365 天」。
+        启动时先跑一次（幂等），失败只记日志、次日自动重试（窗口有
+        365 天余量，晚跑几小时无影响，不做复杂重试状态机）。
+        注意：本方法必须挂在 client_v1_7（生产 main_v1_8 实际加载的
+        client），改旧版 client.py 不会生效——2026-12-04 踩过。
+        """
+        # 启动先跑一次：幂等，不满窗口时删 0 行
+        try:
+            n = await self.history_db.cleanup()
+            if n:
+                logger.info("history_retention_cleanup", deleted=n, phase="startup")
+        except Exception as e:
+            logger.error("history_retention_cleanup_failed", error=str(e), phase="startup")
+
+        while self._running:
+            try:
+                now = datetime.now()
+                target = now.replace(hour=3, minute=30, second=0, microsecond=0)
+                if target <= now:
+                    target += timedelta(days=1)
+                await asyncio.sleep((target - now).total_seconds())
+                if not self._running:
+                    break
+                n = await self.history_db.cleanup()
+                if n:
+                    logger.info("history_retention_cleanup", deleted=n, phase="daily")
+                # 大批量 DELETE 会撑大 WAL，主动收缩（失败不影响主流程）
+                try:
+                    await self.history_db._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                except Exception:
+                    pass
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.error("history_retention_cleanup_failed", error=str(e), phase="daily")
 
         # 取消 flush 循环
         if self._flush_task and not self._flush_task.done():

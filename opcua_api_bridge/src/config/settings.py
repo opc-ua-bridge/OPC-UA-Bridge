@@ -68,6 +68,11 @@ class Settings(BaseSettings):
     # 登录防爆破：同一账号连续失败达到阈值后锁定
     LOGIN_MAX_FAILS: int = Field(default=5, description="连续失败次数上限")
     LOGIN_LOCK_SECONDS: int = Field(default=300, description="锁定时长（秒）")
+
+    # 历史数据保留天数：滚动 365 天窗口，每天 03:30 删除超出窗口的旧数据
+    # （2026-12-04 用户确认口径：从有数据那天算起保留 365 天，超过就删最早的；
+    #   数据不满窗口时删除量为 0。此前 cleanup() 是死代码，从未被调用。）
+    HISTORY_RETENTION_DAYS: int = Field(default=365, description="历史数据保留天数，每日 03:30 清理超出窗口的旧数据")
     
     # CORS 配置
     ALLOWED_ORIGINS: List[str] = ["http://localhost:8080", "http://127.0.0.1:8080"]

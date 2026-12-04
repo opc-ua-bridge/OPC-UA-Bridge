@@ -297,6 +297,9 @@ async def lifespan(app: FastAPI):
         security_mode=settings.OPCUA_SECURITY_MODE,
         cert_path=settings.OPCUA_CERT_PATH,
         key_path=settings.OPCUA_KEY_PATH,
+        # 历史数据保留天数（滚动窗口，每日 03:30 清理；2026-12-04 接线，
+        # 此前 cleanup() 无人调用、数据只增不减）
+        history_retention_days=settings.HISTORY_RETENTION_DAYS,
     )
     opcua_client._start_time = _start_time
 
