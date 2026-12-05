@@ -34,6 +34,8 @@ import sys
 import time
 import json
 import sqlite3
+import threading
+import statistics
 from datetime import datetime
 from pathlib import Path
 
@@ -57,6 +59,8 @@ STOP_MAX = MOTOR_CFG["stopped_threshold_a"]
 # 缺文件或该电机未固化时回退原"月度序列前后段"相对切分（换厂新库自动走此路径）。
 BASELINE_PATH = BASE_DIR / "config" / "motor_baseline.json"
 _baseline_cache = None
+_baseline_mtime = None    # 基线文件 mtime：变化即重读（服务进程长期驻留，
+                          # 每日自动固化/看板重置写盘后无需重启即可生效）
 
 
 def _migrate_entry(e: dict) -> dict:
@@ -101,8 +105,12 @@ def load_baseline(force: bool = False) -> dict:
     {"type":"accumulating","baseline_start",...}（看板重置，从零累积）。
     该测点未固化/不存在 → 不含该 code，判据回退相对切分/绝对阈值。
     """
-    global _baseline_cache
-    if _baseline_cache is None or force:
+    global _baseline_cache, _baseline_mtime
+    try:
+        mtime = BASELINE_PATH.stat().st_mtime
+    except OSError:
+        mtime = None
+    if _baseline_cache is None or force or mtime != _baseline_mtime:
         try:
             doc = json.loads(BASELINE_PATH.read_text(encoding="utf-8")) or {}
             out = {}
@@ -112,6 +120,7 @@ def load_baseline(force: bool = False) -> dict:
                 out[mid] = {code: {kk: v for kk, v in pt.items() if kk != "history"}
                             for code, pt in pts.items() if pt}
             _baseline_cache = out
+            _baseline_mtime = mtime
         except Exception:
             _baseline_cache = {}
     return _baseline_cache
@@ -313,7 +322,8 @@ def analyze_motor(cur, motor: dict):
     for d in sorted(day_acc):
         st = _merge([tuple(day_acc[d])], M)
         if st and st["n"] >= 5000:      # 该日有效样本太少则不参与
-            daily.append({"d": d, "mean": round(st["mean"], 3), "sd": round(st["sd"], 3),
+            daily.append({"d": d, "n": st["n"], "mean": round(st["mean"], 3),
+                          "sd": round(st["sd"], 3),
                           "skew": round(st["skew"], 3), "kurt": round(st["kurt"], 2)})
     res["daily"] = daily
     if not daily:
@@ -421,6 +431,21 @@ def analyze_series(cur, short_name: str) -> dict:
                             "sd": round(sd, 4), "min": lo, "max": hi})
         if not monthly:
             return out
+        # 按日聚合：日期粒度基线窗口的「窗口外现值」需要（新口径全月份日序列，
+        # 行数=有数据天数，量级几百行，内存可控）
+        cur.execute(
+            f'SELECT substr(timestamp,1,10) dd, COUNT(*) n, SUM(value) s1, '
+            f'SUM(value*value) s2 FROM \"{t}\" WHERE value > 0 '
+            f'GROUP BY substr(timestamp,1,10)')
+        daily = []
+        for dd, dn, ds1, ds2 in cur.fetchall():
+            if not dn:
+                continue
+            dmean = (ds1 or 0.0) / dn
+            dsd = max((ds2 or 0.0) / dn - dmean * dmean, 0.0) ** 0.5
+            daily.append({"d": dd, "n": int(dn), "mean": round(dmean, 4),
+                          "sd": round(dsd, 4)})
+        out["daily"] = sorted(daily, key=lambda x: x["d"])
         k = 2 if len(monthly) >= 4 else 1  # 与电流 judge 同款：前后 k 月取均值抗噪声
         base_mean = sum(m["mean"] for m in monthly[:k]) / k
         last_mean = sum(m["mean"] for m in monthly[-k:]) / k
@@ -519,6 +544,77 @@ def _load_grade(load):
     return "严重异常", "＞110%"
 
 
+def _steady_after_days(daily: list[dict], wend: str):
+    """日期粒度基线窗口的「窗口外现值」（用户 2026-12-05 确认口径）。
+
+    基线锁死精确到日（如 2026-10-20），窗口外 = 日期 > wend 的运行日。
+    取法沿用用户规则：窗口外 ≤2 个自然月取全部日加权均值；>2 个自然月取
+    最近 2 个自然月。加权合并均值/标准差（n 加权，非日均简单平均）。
+    返回 (mean, sd, months_label)；无窗口外数据返回 None。
+    """
+    if not wend or len(str(wend)) != 10:
+        return None                     # 非日期粒度（旧基线存月份），调用方走月粒度
+    after = [d for d in (daily or []) if str(d.get("d", "")) > str(wend)]
+    if not after:
+        return None
+    months = sorted({str(d["d"])[:7] for d in after})
+    if len(months) > 2:
+        keep = set(months[-2:])
+        after = [d for d in after if str(d["d"])[:7] in keep]
+        months = months[-2:]
+    n_total = sum(d.get("n") or 0 for d in after)
+    if not n_total:
+        return None
+    m = sum(d["mean"] * (d.get("n") or 0) for d in after) / n_total
+    var = sum(((d.get("sd") or 0.0) ** 2 + d["mean"] ** 2) * (d.get("n") or 0)
+              for d in after) / n_total
+    sd = max(var - m * m, 0.0) ** 0.5
+    return m, sd, "、".join(months)
+
+
+def _robust_sd(daily: list[dict], wend: str):
+    """窗口外日序列的稳健 SD（用户 2026-12-05 确认的 MAD 剔离群口径）。
+
+    日均值偏离中位数超过 3×1.4826×MAD 的日子判为「工况离群日」——单日
+    高/低负载日、停机半截日等真实工况变化（3σ 规则：58 天纯涨落预期超界
+    0.16 个，超出即必然是真实异常）。剔除后用剩余日按样本数加权合并 SD。
+
+    注意与文件头第 27 行教训的区别：那是【样本级】MAD 幅值窗口（削样本尾部
+    → 峭度钳死）；本函数是【日均值级】——整天剔除、不动任何样本，峭度的
+    日中位数不受影响，两者对象不同不冲突。
+
+    保护条件：天数 ≥10 才启用；MAD>0；剔除后剩余 ≥7 天。
+    返回 (sd, dropped_days, kept_n)；未启用/数据不足返回 None。
+    """
+    if not wend or len(str(wend)) != 10:
+        return None
+    after = [d for d in (daily or []) if str(d.get("d", "")) > str(wend)]
+    months = sorted({str(d["d"])[:7] for d in after})
+    if len(months) > 2:
+        keep = set(months[-2:])
+        after = [d for d in after if str(d["d"])[:7] in keep]
+    if len(after) < 10:
+        return None
+    means = [d["mean"] for d in after]
+    med = statistics.median(means)
+    mad = statistics.median([abs(x - med) for x in means])
+    if mad <= 0:
+        return None
+    th = 3 * 1.4826 * mad
+    kept = [d for d in after if abs(d["mean"] - med) <= th]
+    if len(kept) < 7:
+        return None
+    dropped = [d for d in after if abs(d["mean"] - med) > th]
+    n_total = sum(d.get("n") or 0 for d in kept)
+    if not n_total:
+        return None
+    m = sum(d["mean"] * (d.get("n") or 0) for d in kept) / n_total
+    var = sum(((d.get("sd") or 0.0) ** 2 + d["mean"] ** 2) * (d.get("n") or 0)
+              for d in kept) / n_total
+    sd = max(var - m * m, 0.0) ** 0.5
+    return sd, dropped, len(kept)
+
+
 def judge_current(r, baseline: dict | None = None):
     """电流评级：漂移/波动/负载率/冲击四条，每条输出 4 档量化结论。
 
@@ -556,19 +652,42 @@ def judge_current(r, baseline: dict | None = None):
                    if enough else "")
     elif fixed_mean:
         # 固定基线模式：基线来自 motor_baseline.json（装机基线固化），
-        # 原始数据被 365 天滚动清理不影响
+        # 原始数据被 365 天滚动清理不影响。
+        # 现值只取基线窗口【之外】的数据（用户 2026-12-05 确认）：
+        #   window_end = 基线锁死时的最后一个月；窗口外 ≤2 月取全部、>2 月取最近 2 月；
+        #   无窗口外数据 → 不判漂移，标注"基线已建立，下期起判"。
         fixed_label = fixed.get("months_label") or (
             "、".join(fixed.get("months") or {}) if fixed.get("months") else "")
-        last_k = 2 if len(m) >= 4 else 1
+        wend = fixed.get("window_end") or (
+            max((fixed.get("months") or {}).keys()) if fixed.get("months") else None)
         base_mean = fixed_mean
         base_sd = fixed_sd
-        last_mean = sum(x["run_mean"] for x in m[-last_k:]) / last_k
-        last_sd = sum(x["run_sd"] for x in m[-last_k:]) / last_k
-        last_months = "、".join(str(x["month"]) for x in m[-last_k:])
-        cmp_txt = f"｜ 固定基线 {fixed_label}（{base_mean:.2f}A）→ 后段 {last_months}"
-        # 固定基线不存在"前后段同月"问题，有 1 个月数据即可判
-        enough = len(m) >= 1
-        k = last_k
+        # 日期粒度（新自动固化的 window_end 为 YYYY-MM-DD）：窗口外 = 日期>锁定日，
+        # 精确到日，同月剩余天数也参与判定（用户 2026-12-05 确认，全部测点统一）
+        dayres = _steady_after_days(r.get("daily"), wend)
+        if dayres:
+            last_mean, last_sd, last_months = dayres
+            cmp_txt = f"｜ 固定基线 {fixed_label}（{base_mean:.2f}A）→ 窗口外 {last_months}"
+            enough = True
+            k = 1
+        else:
+            # 月粒度（旧基线 window_end 存月份）：窗口外 = 月份>锁定月
+            after = [x for x in m if (not wend or x["month"] > wend)]
+            if len(after) > 2:
+                after = after[-2:]
+            if after:
+                last_mean = sum(x["run_mean"] for x in after) / len(after)
+                last_sd = sum(x["run_sd"] for x in after) / len(after)
+                last_months = "、".join(str(x["month"]) for x in after)
+                cmp_txt = f"｜ 固定基线 {fixed_label}（{base_mean:.2f}A）→ 窗口外 {last_months}"
+                enough = True
+            else:
+                last_mean = base_mean
+                last_sd = base_sd
+                last_months = ""
+                cmp_txt = f"｜ 固定基线 {fixed_label}（{base_mean:.2f}A）→ 窗口外暂无新数据"
+                enough = False
+            k = len(after) if after else 1
     else:
         # 相对切分模式（原逻辑）：基线与现值均取前/后 2 个月的均值（≥4 个月时），
         # 避免单月噪声主导
@@ -587,8 +706,14 @@ def judge_current(r, baseline: dict | None = None):
     acc_note = (f"基线重累积中（自 {fixed['baseline_start']}，"
                 f"已有 {len(m_after)} 个有效月，需 ≥2 个月）") if accumulating else ""
 
+    # 固定基线但窗口外无新数据 → 统一标注"基线已建立，下期起判"
+    fixed_no_window = bool(fixed_mean and not accumulating and not enough)
+    base_note = "基线已建立，下期起判（窗口外暂无新数据）" if fixed_no_window else ""
+
     # 1) 电流漂移
-    if accumulating and not enough:
+    if fixed_no_window:
+        reasons.append(f"电流漂移 {base_note}{cmp_txt}（正常）")
+    elif accumulating and not enough:
         reasons.append(f"电流漂移 {acc_note}，暂不判级（正常）")
     else:
         drift = (last_mean - base_mean) / base_mean * 100 if base_mean else 0
@@ -600,15 +725,47 @@ def judge_current(r, baseline: dict | None = None):
             reasons.append(f"电流漂移 {drift:+.2f}%（{grade}，{span}）{cmp_txt}{_GRADE_ACT[grade]}")
 
     # 2) 波动增长
-    if accumulating and not enough:
+    if fixed_no_window:
+        reasons.append(f"电流波动 {base_note}（正常）")
+    elif accumulating and not enough:
         reasons.append(f"电流波动 {acc_note}，暂不判级（正常）")
     elif not enough:
         reasons.append(f"电流波动 仅 {len(m)} 个月有效数据，无法前后段对比（需 ≥2 个月）")
     elif base_sd:
-        sd_growth = (last_sd - base_sd) / base_sd * 100
-        grade, span = _grade(sd_growth, (10.0, 20.0, 30.0), ("＜10%", "10%~20%", "20%~30%", "≥30%"))
+        # MAD 稳健口径（用户 2026-12-05 确认）：先剔工况离群日（单日高/低负载、
+        # 停机半截日）再算 SD，避免工艺负荷变化被误判成"运行不稳定"。
+        # 仅日期粒度固定基线启用（月粒度旧基线/相对切分维持原口径）。
+        use_sd = last_sd
+        drop_note = ""
+        if fixed_mean:
+            robust = _robust_sd(r.get("daily"), wend)
+            if robust:
+                use_sd, dropped, n_kept = robust
+                if dropped:
+                    names = "、".join(d["d"][5:] for d in dropped)
+                    drop_note = f"（已剔 {len(dropped)} 个工况离群日：{names}，余 {n_kept} 天）"
+        sd_growth = (use_sd - base_sd) / base_sd * 100
+        if sd_growth >= 0:
+            grade, span = _grade(sd_growth, (10.0, 20.0, 30.0), ("＜10%", "10%~20%", "20%~30%", "≥30%"))
+            tail_note = ""
+        else:
+            # 负值（收窄）档位（用户 2026-12-05 确认：大幅收窄同样是问题——
+            # 电流"过于死板"提示负载矩消失嫌疑（断轴/联轴器脱开/近似空转）
+            # 或信号卡滞；均值暴跌由漂移判据兜底。档位比正值宽容 10 个百分点：
+            # -20% 起步，小幅收窄（工艺较装机期平稳）不报警。
+            a = -sd_growth
+            if a < 20:
+                grade, span = "正常", f"收窄 {a:.1f}%（＜20%，较装机期平稳）"
+            elif a < 30:
+                grade, span = "轻微异常", f"收窄 {a:.1f}%（20%~30%，异常平稳）"
+            elif a < 40:
+                grade, span = "中度异常", f"收窄 {a:.1f}%（30%~40%，异常平稳）"
+            else:
+                grade, span = "严重异常", f"收窄 {a:.1f}%（≥40%，异常平稳）"
+            tail_note = ("｜ 异常平稳：排查负载矩是否消失（断轴/联轴器脱开/近似空转）"
+                         "或信号卡滞，并核对均值漂移") if a >= 20 else ""
         level = _raise_level(level, grade)
-        reasons.append(f"电流波动 {sd_growth:+.1f}%（{grade}，{span}）{cmp_txt}{_GRADE_ACT[grade]}")
+        reasons.append(f"电流波动 {sd_growth:+.1f}%（{grade}，{span}）{tail_note}{drop_note}{cmp_txt}{_GRADE_ACT[grade]}")
 
     # 3) 负载率
     if r.get("steady_mean"):
@@ -697,15 +854,29 @@ def judge_series(code, item, thr, baseline: dict | None = None):
             cmp_txt = f"｜ 重置基线 {bm}（{base_mean:.1f}{unit}）→ 后段 {lm}"
             n_month = len(m_after)
         elif ftype == "fixed" and fixed.get("base_mean"):
-            # 固定基线模式：锚点来自 motor_baseline.json，原始数据被清理不影响
+            # 固定基线模式：锚点来自 motor_baseline.json，原始数据被清理不影响。
+            # 现值只取基线窗口【之外】的数据（用户 2026-12-05 确认）：
+            # window_end 日期粒度（新固化）→ 窗口外=日期>锁定日，同月剩余天数也参与；
+            # 月粒度（旧基线）→ 窗口外=月份>锁定月。≤2 月全取、>2 取最近 2 月。
             B = fixed["base_mean"]
-            last_mean = s.get("last_mean")
-            if last_mean is None or not B:
-                return None
-            d = (last_mean - B) / B * 100
+            wend = fixed.get("window_end") or (
+                max((fixed.get("months") or {}).keys()) if fixed.get("months") else None)
             bm = fixed.get("months_label") or "、".join((fixed.get("months") or {}).keys())
-            lm = s.get("last_months") or ""
-            cmp_txt = f"｜ 固定基线 {bm}（{B:.1f}{unit}）→ 后段 {lm}"
+            dayres = _steady_after_days(s.get("daily"), wend)
+            if dayres:
+                last_mean, _dsd, lm = dayres
+                cmp_txt = f"｜ 固定基线 {bm}（{B:.1f}{unit}）→ 窗口外 {lm}"
+            else:
+                after = [x for x in s_monthly if (not wend or x["month"] > wend)]
+                if len(after) > 2:
+                    after = after[-2:]
+                if not after:
+                    return "正常", [f"[{label}] 基线已建立，下期起判（窗口外暂无新数据）"
+                                    f"｜ 固定基线 {bm}（{B:.1f}{unit}）"]
+                last_mean = sum(x["mean"] for x in after) / len(after)
+                lm = "、".join(x["month"] for x in after)
+                cmp_txt = f"｜ 固定基线 {bm}（{B:.1f}{unit}）→ 窗口外 {lm}"
+            d = (last_mean - B) / B * 100
             n_month = len(s_monthly)
         else:
             # 相对切分（原逻辑）
@@ -726,7 +897,10 @@ def judge_series(code, item, thr, baseline: dict | None = None):
         level = _raise_level(level, grade)
         reasons.append(f"[{label}] 漂移 {d:+.1f}%（{grade}，{span}）{cmp_txt}{_GRADE_ACT[grade]}")
     else:
-        # 绝对阈值（振动/温度/频率）：|现值 - 基准| 与分界比较
+        # 绝对阈值（振动/温度/频率）：|现值 - 基准| 与分界比较 = 安全底线。
+        # 用户 2026-12-05 确认：这三个测点【既跟标准比，也跟自己比】——
+        # 若已固化基线，再追加一条"相对自身基线漂移"看走势、提前预防（预测性维护）。
+        # 两条各自判级，取最差。
         v = s.get("last_mean")
         if v is None:
             return None
@@ -735,7 +909,41 @@ def judge_series(code, item, thr, baseline: dict | None = None):
         mid = (lo + hi) / 2
         grade, span = _grade(dev, (lo, mid, hi), (f"＜{lo:g}{unit}", f"{lo:g}~{mid:g}{unit}", f"{mid:g}~{hi:g}{unit}", f"≥{hi:g}{unit}"))
         level = _raise_level(level, grade)
-        reasons.append(f"[{label}] 现值 {v:g}{unit}，偏离基准 {dev:g}{unit}（{grade}，{span}）{_GRADE_ACT[grade]}")
+        reasons.append(f"[{label}] 现值 {v:g}{unit}，偏离标准 {dev:g}{unit}（{grade}，{span}）{_GRADE_ACT[grade]}")
+
+        fixed = baseline or {}
+        B = fixed.get("base_mean") if fixed.get("type") == "fixed" else None
+        if B:
+            wend = fixed.get("window_end") or (
+                max((fixed.get("months") or {}).keys()) if fixed.get("months") else None)
+            bm = "、".join((fixed.get("months") or {}).keys())
+            dayres = _steady_after_days(s.get("daily"), wend)
+            if dayres:
+                recent, _dsd, lm = dayres
+                drift = (recent - B) / B * 100 if B else 0
+                # 走势用相对漂移档位（与 relative 测点同尺度：lo/mid/hi 作为 % 阈值）
+                g2, sp2 = _grade(abs(drift), (lo, mid, hi),
+                                 (f"＜{lo:g}%", f"{lo:g}%~{mid:g}%", f"{mid:g}%~{hi:g}%", f"≥{hi:g}%"))
+                level = _raise_level(level, g2)
+                reasons.append(f"[{label}] 自身走势 {drift:+.1f}%（{g2}，{sp2}）"
+                               f"｜ 固定基线 {bm}（{B:.1f}{unit}）→ 窗口外 {lm}{_GRADE_ACT[g2]}")
+            else:
+                after = [x for x in s_monthly if (not wend or x["month"] > wend)]
+                if len(after) > 2:
+                    after = after[-2:]
+                if after:
+                    recent = sum(x["mean"] for x in after) / len(after)
+                    drift = (recent - B) / B * 100 if B else 0
+                    lm = "、".join(x["month"] for x in after)
+                    # 走势用相对漂移档位（与 relative 测点同尺度：lo/mid/hi 作为 % 阈值）
+                    g2, sp2 = _grade(abs(drift), (lo, mid, hi),
+                                     (f"＜{lo:g}%", f"{lo:g}%~{mid:g}%", f"{mid:g}%~{hi:g}%", f"≥{hi:g}%"))
+                    level = _raise_level(level, g2)
+                    reasons.append(f"[{label}] 自身走势 {drift:+.1f}%（{g2}，{sp2}）"
+                                   f"｜ 固定基线 {bm}（{B:.1f}{unit}）→ 窗口外 {lm}{_GRADE_ACT[g2]}")
+                else:
+                    reasons.append(f"[{label}] 自身走势：基线已建立，下期起判"
+                                   f"（固定基线 {bm}（{B:.1f}{unit}），窗口外暂无新数据）")
     return level, reasons
 
 
@@ -1004,6 +1212,10 @@ td{{padding:8px;border:0.5px solid #eee;}}
 <tr><td>频率 (Hz，基准 50)</td><td>偏差＜0.2</td><td>0.2~0.35</td><td>0.35~0.5</td><td>≥0.5</td></tr>
 <tr><td>搅拌转速 (%，对自身基线漂移)</td><td>＜5%</td><td>5%~7.5%</td><td>7.5%~10%</td><td>≥10%</td></tr>
 </table>
+
+<div class="sub" style="margin-top:10px;font-size:11px;">
+  <b>双判据说明</b>：振动/温度/频率/转速既要跟标准比（绝对值守安全底线），也要跟自己固化的装机基线比走势（相对漂移，提前预防）——两条各自判级，取最差。漂移现值只取基线窗口外的新数据（≤2 月取全部、>2 月取最近 2 月），无窗口外数据时标注"基线已建立，下期起判"。所有测点只认启动状态的稳态数据，停机段不计入。
+</div>
 
 <div class="sub" style="margin-top:14px;">
   <b>测点覆盖说明</b>：{coverage_html}

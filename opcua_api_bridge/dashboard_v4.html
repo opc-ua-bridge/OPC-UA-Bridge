@@ -648,10 +648,10 @@ table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
       <button class="modal-close" onclick="closeMotorBaseline()" title="关闭">✕</button>
     </div>
     <div style="font-size:11px;color:var(--text2);margin-bottom:12px;line-height:1.6">
-      健康报告各测点的漂移以「基线均值」为锚（原始数据被滚动清理后仍有效）。
-      每台电机的<b>每个测点</b>独立基线（电流/搅拌转速…，基线月份各不相同——测点数据从落库起各自积累）。
-      <b>重置</b> = 该测点基线起点设为今天，从零重新累积，适用于工艺改造、更换电机、大修之后；
-      旧基线可一键<b>撤销</b>。仅管理员可操作，操作留审计记录。重置不删除任何历史采样数据。
+      5 个测点（电流/搅拌转速/频率/振动/温度）各自独立固化基线，只认<b>启动状态的稳态数据</b>（停机段剔除）。
+      稳态样本达标（电流/振动 50 万点、频率/转速/温度 5 万点，且稳态自然日 ≥10 天）后由每日定时任务<b>自动固化</b>，无需手动。
+      漂移只取基线窗口外的新数据看走势；频率/振动/温度同时保留绝对阈值守安全底线（双判据）。
+      <b>重置</b> = 该测点基线作废、从今天重新累积（适用于工艺改造/换电机/大修），达标后自动重新固化；旧基线可<b>撤销</b>。仅管理员可操作，留审计记录，不删除任何历史采样数据。
       <span id="motorBaselineMeta" style="display:block;margin-top:4px;color:var(--accent)"></span>
     </div>
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px">
@@ -3866,8 +3866,16 @@ function renderMotorBaselineTable() {
   rows.forEach(m => {
       let stateTxt, meanTxt;
       if (m.accumulating) {
-        stateTxt = '重累积中（自 ' + esc(m.baseline_start || '') + '，每月自动累积）';
-        meanTxt = '累积中';
+        const pg = m.progress || {};
+        const pct = pg.pct || 0;
+        stateTxt = '自 ' + esc(m.baseline_start || '') + ' 起累积稳态数据';
+        meanTxt = pg.ready
+          ? '<span style="color:var(--green,#2e7d32)">达标 · 待自动固化</span>'
+          : '累积中 ' + pct + '%<div style="height:4px;background:var(--border);border-radius:2px;margin-top:3px;overflow:hidden">'
+            + '<div style="height:100%;width:' + pct + '%;background:var(--accent,#3b82f6)"></div></div>'
+            + '<span style="font-size:10px;color:var(--text2)">'
+            + (pg.samples || 0).toLocaleString() + '/' + (pg.need_samples || 0).toLocaleString()
+            + ' 点 · ' + (pg.days || 0) + '/' + (pg.need_days || 0) + ' 天</span>';
       } else if (m.configured) {
         stateTxt = Object.keys(m.months || {}).join('、') || '—';
         meanTxt = (m.base_mean != null ? m.base_mean.toFixed(2) : '—') + (m.unit ? ' ' + esc(m.unit) : '');
@@ -3893,8 +3901,8 @@ function renderMotorBaselineTable() {
 
 async function resetMotorBaseline(motorId, code) {
   const ok = await uiConfirm(
-    '电机 ' + motorId + ' 的「' + code + '」基线起点将设为今天：此后每月自动累积新基线，'
-    + '攒满 2 个有效月后报告恢复漂移判级。\n'
+    '电机 ' + motorId + ' 的「' + code + '」基线将作废，从今天重新累积稳态数据。\n'
+    + '样本达标（电流/振动 50 万点、其余 5 万点 + 稳态 ≥10 天）后由每日定时任务自动固化，无需手动。\n'
     + '适用于工艺改造、更换电机、大修之后；重置前的旧基线可撤销。',
     '重置基线：' + motorId + ' · ' + code);
   if (!ok) return;

@@ -387,6 +387,75 @@ def _save_baseline_doc(doc: Dict[str, Any]) -> None:
         tmp.replace(BASELINE_PATH)
 
 
+def _accumulating_progress(motor: dict, code: str, start_date: str | None) -> Dict[str, Any]:
+    """累积中测点的稳态进度：已攒样本/天数 vs 门槛。失败返回 zeros，不影响看板。"""
+    # 门槛与 motor_auto_baseline.POINT_MIN_SAMPLES 保持一致
+    need = {"current": 500_000, "vibration": 500_000, "speed": 50_000,
+            "frequency": 50_000, "temperature": 50_000}.get(code, 50_000)
+    need_days = 10
+    zero = {"samples": 0, "need_samples": need, "days": 0, "need_days": need_days,
+            "pct": 0, "ready": False}
+    try:
+        db = weekly.DB_PATH
+        if not db.exists():
+            return zero
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        cur = con.cursor()
+        # 运行掩码：有 YL 用 YL=1，无 YL 用电流表反推
+        run_short = motor.get("run_short_name") or ""
+        run_t = weekly.find_table(cur, run_short) if run_short else None
+        buckets = None
+        if run_t:
+            rows = cur.execute(
+                f"SELECT DISTINCT substr(timestamp,1,16) FROM \"{run_t}\" WHERE value=1").fetchall()
+            if rows:
+                buckets = {r[0] for r in rows}
+        if buckets is None:
+            cur_t = weekly.find_table(cur, motor.get("short_name") or "")
+            if cur_t:
+                rows = cur.execute(
+                    f"SELECT DISTINCT substr(timestamp,1,16) FROM \"{cur_t}\" "
+                    f"WHERE value>{weekly.STOP_MAX}").fetchall()
+                if rows:
+                    buckets = {r[0] for r in rows}
+        # 测点表
+        pts = motor.get("points") or {}
+        p = (pts.get(code) if isinstance(pts, dict) else
+             next((x for x in pts if x.get("code") == code), {})) or {}
+        short = weekly.find_table(cur, p.get("short_name") or "") if p.get("short_name") else None
+        if code == "current":
+            short = weekly.find_table(cur, motor.get("short_name") or "")
+        if not short:
+            con.close()
+            return zero
+        where = [f"value>{weekly.STOP_MAX}" if code == "current" else "value>0"]
+        args = []
+        if start_date:
+            where.append("timestamp>=?")
+            args.append(start_date)
+        if buckets is not None:
+            # 用临时表过滤运行态分钟桶
+            cur.execute("DROP TABLE IF EXISTS _prog_buckets")
+            cur.execute("CREATE TEMP TABLE _prog_buckets (b TEXT PRIMARY KEY)")
+            cur.executemany("INSERT OR IGNORE INTO _prog_buckets(b) VALUES (?)",
+                            ((b,) for b in buckets))
+            sql = (f"SELECT COUNT(*) n, COUNT(DISTINCT substr(s.timestamp,1,10)) d "
+                   f"FROM \"{short}\" s JOIN _prog_buckets r "
+                   f"ON substr(s.timestamp,1,16)=r.b WHERE " + " AND ".join(where))
+        else:
+            sql = (f"SELECT COUNT(*) n, COUNT(DISTINCT substr(timestamp,1,10)) d "
+                   f"FROM \"{short}\" WHERE " + " AND ".join(where))
+        n, days = cur.execute(sql, args).fetchone()
+        con.close()
+        n, days = int(n or 0), int(days or 0)
+        pct = min(100, int(min(n / need, days / need_days) * 100)) if need and need_days else 0
+        return {"samples": n, "need_samples": need, "days": days,
+                "need_days": need_days, "pct": pct,
+                "ready": n >= need and days >= need_days}
+    except Exception:
+        return zero
+
+
 def baseline_status() -> Dict[str, Any]:
     """基线现状（每台电机 × 每个测点一行），供看板管理员页面渲染。"""
     cfg = _load_current_cfg()
@@ -416,7 +485,7 @@ def baseline_status() -> Dict[str, Any]:
             pt = pts_doc.get(code) or {}
             ini = (doc.get("initial") or {}).get(mid, {}).get(code) or {}
             cur_type = pt.get("type")
-            items.append({
+            item = {
                 "motor_id": mid,
                 "label": m.get("label") or mid,
                 "code": code,
@@ -428,10 +497,17 @@ def baseline_status() -> Dict[str, Any]:
                 "base_mean": pt.get("base_mean"),
                 "base_sd": pt.get("base_sd"),
                 "months": pt.get("months") or {},
+                "source": pt.get("source") or "manual",
+                "window_end": pt.get("window_end"),
                 "can_undo": bool(pt.get("history"))
                             or bool(ini and (cur_type != "fixed"
                                              or (pt.get("months") or {}) != (ini.get("months") or {}))),
-            })
+            }
+            # 累积中：补算稳态进度（样本数/天数/门槛/还差多少），供看板显示真实进度。
+            # 只对 accumulating 状态查库，避免给全体测点增加开销。
+            if cur_type == "accumulating":
+                item["progress"] = _accumulating_progress(m, code, pt.get("baseline_start"))
+            items.append(item)
     return {"motors": items, **meta}
 
 
@@ -469,8 +545,9 @@ def baseline_reset_one(motor_id: str, code: str, username: str) -> Dict[str, Any
         return {"ok": True, "motor_id": motor_id, "code": code,
                 "baseline_start": start, "accumulating": True,
                 "can_undo": True,
-                "message": (f"{motor_id} 的 {code} 基线起点已设为 {start}：此后每月自动累积，"
-                            "攒满 2 个有效月后报告恢复漂移判级（旧基线可撤销）")}
+                "message": (f"{motor_id} 的 {code} 基线已作废，自 {start} 重新累积稳态数据；"
+                            "样本达标（电流/振动 50 万点、其余 5 万点 + 稳态 ≥10 天）后"
+                            "由每日定时任务自动固化，无需手动（旧基线可撤销）")}
 
 
 def baseline_undo_one(motor_id: str, code: str, username: str) -> Dict[str, Any]:
