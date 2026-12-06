@@ -916,6 +916,14 @@ def judge_series(code, item, thr, baseline: dict | None = None):
         fixed = baseline or {}
         B = fixed.get("base_mean") if fixed.get("type") == "fixed" else None
         if B:
+            # 相对漂移档位：读取各测点独立的 drift_bands（用户 2026-12-06 确认）。
+            # 旧实现错误地把绝对阈值 bands（如振动 7.1mm/s）当成百分比 7.1% 用，
+            # 导致振动涨 10% 就判严重、温度要涨 80% 才报警。现按测点分别配置：
+            # 振动 10/30/50%、温度 5/10/20%、频率 0.5/1/2%（关注/预警为下界与上界，
+            # 中度取中点）；相对测点(转速)仍用自身的 bands。缺失时退回 bands 兼容旧配置。
+            db = thr.get("drift_bands") or {}
+            dlo, dhi = db.get("关注", lo), db.get("预警", hi)
+            dmid = db.get("中度") or (dlo + dhi) / 2   # 显式中度优先，否则取中点
             wend = fixed.get("window_end") or (
                 max((fixed.get("months") or {}).keys()) if fixed.get("months") else None)
             bm = "、".join((fixed.get("months") or {}).keys())
@@ -923,9 +931,8 @@ def judge_series(code, item, thr, baseline: dict | None = None):
             if dayres:
                 recent, _dsd, lm = dayres
                 drift = (recent - B) / B * 100 if B else 0
-                # 走势用相对漂移档位（与 relative 测点同尺度：lo/mid/hi 作为 % 阈值）
-                g2, sp2 = _grade(abs(drift), (lo, mid, hi),
-                                 (f"＜{lo:g}%", f"{lo:g}%~{mid:g}%", f"{mid:g}%~{hi:g}%", f"≥{hi:g}%"))
+                g2, sp2 = _grade(abs(drift), (dlo, dmid, dhi),
+                                 (f"＜{dlo:g}%", f"{dlo:g}%~{dmid:g}%", f"{dmid:g}%~{dhi:g}%", f"≥{dhi:g}%"))
                 level = _raise_level(level, g2)
                 reasons.append(f"[{label}] 自身走势 {drift:+.1f}%（{g2}，{sp2}）"
                                f"｜ 固定基线 {bm}（{B:.1f}{unit}）→ 窗口外 {lm}{_GRADE_ACT[g2]}")
@@ -937,9 +944,8 @@ def judge_series(code, item, thr, baseline: dict | None = None):
                     recent = sum(x["mean"] for x in after) / len(after)
                     drift = (recent - B) / B * 100 if B else 0
                     lm = "、".join(x["month"] for x in after)
-                    # 走势用相对漂移档位（与 relative 测点同尺度：lo/mid/hi 作为 % 阈值）
-                    g2, sp2 = _grade(abs(drift), (lo, mid, hi),
-                                     (f"＜{lo:g}%", f"{lo:g}%~{mid:g}%", f"{mid:g}%~{hi:g}%", f"≥{hi:g}%"))
+                    g2, sp2 = _grade(abs(drift), (dlo, dmid, dhi),
+                                     (f"＜{dlo:g}%", f"{dlo:g}%~{dmid:g}%", f"{dmid:g}%~{dhi:g}%", f"≥{dhi:g}%"))
                     level = _raise_level(level, g2)
                     reasons.append(f"[{label}] 自身走势 {drift:+.1f}%（{g2}，{sp2}）"
                                    f"｜ 固定基线 {bm}（{B:.1f}{unit}）→ 窗口外 {lm}{_GRADE_ACT[g2]}")
@@ -1089,7 +1095,7 @@ def build_html(results, elapsed):
         if extra_rows:
             extra_table = (
                 '<div style="margin-top:10px;font-size:12px;font-weight:500;">'
-                '其它测点评级与趋势（参与评级 · 经验阈值待现场校准）</div>'
+                '其它测点评级（参与评级 · 经验阈值待现场校准）</div>'
                 '<table style="margin-top:4px;font-size:11px;">'
                 '<tr><th>测点</th><th>位号</th><th>评级</th><th>触发原因</th>'
                 '<th>均值/最小/最大</th><th>单位</th><th>样本数</th><th>数据状态</th></tr>'
@@ -1145,8 +1151,9 @@ def build_html(results, elapsed):
     absent_cn = "、".join(absent) if absent else "无"
     coverage_html = (
         f"本批电机表格里配置的测点：<b>{configured_cn}</b>；"
-        f"其中有历史数据、已在上方展示趋势的：<b>{measured_cn}</b>；"
+        f"其中有历史数据、参与评级的：<b>{measured_cn}</b>；"
         f"表格未配置的测点：<b>{absent_cn}</b>（不会出现在本报告）。"
+        f"逐台卡片上方仅展示<b>电流</b>日趋势曲线（稳态均值）；搅拌转速/频率/振动/温度不画趋势图，以表格列示判级结果与触发原因。"
         f"电流按现有透明规则评级；搅拌转速/频率/振动/温度按行业经验阈值<b>参与健康度评级</b>"
         f"（<b>经验值待现场校准</b>），整台取各测点最差档；无数据的测点自动跳过，不影响整台评级。"
     )
@@ -1160,7 +1167,7 @@ def build_html(results, elapsed):
 body{{font-family:-apple-system,"Microsoft YaHei",sans-serif;margin:0;padding:24px;background:#fafaf8;color:#222;}}
 h1{{font-size:18px;font-weight:500;margin:0 0 4px;}}
 h2{{font-size:15px;font-weight:500;margin:24px 0 8px;}}
-.sub{{color:#666;font-size:12px;margin-bottom:16px;}}
+.sub{{color:#374151;font-size:12px;margin-bottom:16px;}}
 table{{border-collapse:collapse;width:100%;background:#fff;font-size:12px;}}
 th{{background:#f1efe8;text-align:left;padding:8px;font-weight:500;border:0.5px solid #ddd;}}
 td{{padding:8px;border:0.5px solid #eee;}}
@@ -1207,17 +1214,25 @@ td{{padding:8px;border:0.5px solid #eee;}}
 <tr><td>冲击成分增幅（峭度）<br><span style="color:#888;font-size:11px;">前段/后段 = 按日期前 1/3 与后 1/3</span></td><td>＜15%</td><td>15%~22%</td><td>22%~30%</td><td>≥30%</td></tr>
 </table>
 
-<div class="sub" style="margin-top:10px;font-size:11px;">以下非电流测点为<b>行业经验默认值，经验值待现场校准</b>；数据到位后可在 config/health_thresholds.json 按现场量纲调整。无数据的测点自动跳过，不影响整台评级。</div>
+<div class="sub" style="margin-top:10px;">下表为<b>安全底线（绝对阈值）</b>——跟行业标准比，行业经验默认值<strong>待现场校准</strong>；无数据的测点自动跳过，不影响整台评级。</div>
 <table style="margin-top:4px;">
-<tr><th>测点</th><th>正常</th><th>轻微异常</th><th>中度异常</th><th>严重异常</th></tr>
+<tr><th>测点（安全底线）</th><th>正常</th><th>轻微异常</th><th>中度异常</th><th>严重异常</th></tr>
 <tr><td>振动 (mm/s RMS，ISO 10816-3)</td><td>＜2.8</td><td>2.8~4.95</td><td>4.95~7.1</td><td>≥7.1</td></tr>
 <tr><td>轴承温度 (℃)</td><td>＜80</td><td>80~87.5</td><td>87.5~95</td><td>≥95</td></tr>
 <tr><td>频率 (Hz，基准 50)</td><td>偏差＜0.2</td><td>0.2~0.35</td><td>0.35~0.5</td><td>≥0.5</td></tr>
-<tr><td>搅拌转速 (%，对自身基线漂移)</td><td>＜5%</td><td>5%~7.5%</td><td>7.5%~10%</td><td>≥10%</td></tr>
+</table>
+
+<div class="sub" style="margin-top:12px;">下表为<b>自身走势（相对固化基线的漂移 %）</b>——跟自己的装机基线比，提前预警；漂移 = (窗口外现值 − 基线) ÷ 基线 × 100%，取绝对值判级。<strong>以下为自定义趋势预警值，待现场校准</strong>（阈值可在 config/health_thresholds.json 的 drift_bands 调整）。</div>
+<table style="margin-top:4px;">
+<tr><th>测点（自身走势）</th><th>正常</th><th>轻微异常</th><th>中度异常</th><th>严重异常</th></tr>
+<tr><td>振动（相对基线漂移 %）</td><td>＜10%</td><td>10%~30%</td><td>30%~50%</td><td>≥50%</td></tr>
+<tr><td>轴承温度（相对基线漂移 %）</td><td>＜5%</td><td>5%~10%</td><td>10%~20%</td><td>≥20%</td></tr>
+<tr><td>频率（相对基线漂移 %）</td><td>＜0.5%</td><td>0.5%~1%</td><td>1%~2%</td><td>≥2%</td></tr>
+<tr><td>搅拌转速（相对基线漂移 %）</td><td>＜5%</td><td>5%~7.5%</td><td>7.5%~10%</td><td>≥10%</td></tr>
 </table>
 
 <div class="sub" style="margin-top:10px;font-size:11px;">
-  <b>双判据说明</b>：振动/温度/频率/转速既要跟标准比（绝对值守安全底线），也要跟自己固化的装机基线比走势（相对漂移，提前预防）——两条各自判级，取最差。漂移现值只取<b>基线锁定日之后</b>的新数据（按日期算，同月剩余天数也参与；窗口外 ≤2 个自然月取全部、>2 月取最近 2 月），无窗口外数据时标注"基线已建立，下期起判"。所有测点只认启动状态稳态数据（运行确认满 5 分钟后开始采，停机段剔除，心跳值计入）。电流波动先按 3×1.4826×MAD 剔除工况离群日（如高负载日、停机半截日）再算，避免工艺负荷变化误判为运行不稳定。
+  <b>双判据说明</b>：振动/温度/频率/转速两条线各自判级、<b>取最差</b>——① <b>安全底线</b>：现值跟行业标准比（上表绝对值）；② <b>自身走势</b>：窗口外现值跟自己固化的装机基线比漂移（下表百分比，提前预警）。两个表的档位<b>相互独立</b>，不要混用：例如振动现值 1.1 mm/s 远低于安全线 2.8，但若基线是 1.0 则漂移 +10% 进入"轻微异常"——这正是提前预警的意义。漂移现值只取<b>基线锁定日之后</b>的新数据（按日期算，同月剩余天数也参与；窗口外 ≤2 个自然月取全部、>2 月取最近 2 月），无窗口外数据时标注"基线已建立，下期起判"。所有测点只认启动状态稳态数据（运行确认满 5 分钟后开始采，停机段剔除，心跳值计入）。电流波动先按 3×1.4826×MAD 剔除工况离群日（如高负载日、停机半截日）再算，避免工艺负荷变化误判为运行不稳定。
 </div>
 
 <div class="sub" style="margin-top:14px;">
