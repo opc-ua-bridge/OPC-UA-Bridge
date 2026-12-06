@@ -38,12 +38,21 @@ import json
 import sqlite3
 import threading
 import statistics
+import html as _html_mod
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 
 from motor_config import load_motor_config, motor_points, nameplate
+
+
+def _esc(v) -> str:
+    """HTML 转义（防存储型 XSS）：电机名/位号/测点名等来自上传 Excel，用户可控。
+
+    报告为离线 HTML，所有进入 DOM 的用户可控文本必须过本函数。
+    """
+    return _html_mod.escape(str(v if v is not None else ""))
 
 # ── 配置 ─────────────────────────────────────────────────────
 BASE_DIR = Path(__file__).resolve().parents[1]
@@ -1000,7 +1009,7 @@ def build_html(results, elapsed):
     rows_html, charts = [], []
     normal = mild = moderate = severe = nodata = 0
 
-    for r in results:
+    for _ci, r in enumerate(results):
         if not r:
             continue
         level, reasons = judge_all(r, THRESHOLDS,
@@ -1040,7 +1049,7 @@ def build_html(results, elapsed):
 
         rows_html.append(f"""
 <tr>
-  <td style="font-weight:500;">{r.get('label', r['motor'])}<div style="font-size:10px;color:#888;font-weight:400;">{r.get('node', '')}</div></td>
+  <td style="font-weight:500;">{_esc(r.get('label', r['motor']))}<div style="font-size:10px;color:#888;font-weight:400;">{_esc(r.get('node', ''))}</div></td>
   <td><span style="background:{bg};color:{color};padding:2px 8px;border-radius:4px;font-size:12px;">{level}</span></td>
   <td style="font-size:11px;color:#555;">{configured or '—'}</td>
   <td style="font-size:11px;white-space:nowrap;">{pj_html}</td>
@@ -1053,7 +1062,7 @@ def build_html(results, elapsed):
 </tr>""")
 
         # 每台电机的理由 + 迷你趋势数据
-        reason_html = "".join(f"<li style='margin:2px 0;'>{_color_reason(x)}</li>" for x in reasons)
+        reason_html = "".join(f"<li style='margin:2px 0;'>{_color_reason(_esc(x))}</li>" for x in reasons)
         daily = r.get("daily", [])
 
         # 铭牌展示行（电流/电机额定转速/同步转速/频率），只做展示，不参与评级；
@@ -1086,7 +1095,7 @@ def build_html(results, elapsed):
             pj_txt = "；".join(_color_reason(x) for x in (pv.get("reasons") or [])) or "—"
             status = e.get("data_status", "无数据")
             extra_rows.append(
-                f"<tr><td>{e['label']}</td><td style='font-size:11px;color:#666;'>{e['node']}</td>"
+                f"<tr><td>{_esc(e['label'])}</td><td style='font-size:11px;color:#666;'>{_esc(e['node'])}</td>"
                 f"<td><span style='color:{_lv_color(pj_lv)};font-size:11px;'>{pj_lv}</span></td>"
                 f"<td style='font-size:11px;color:#555;'>{pj_txt}</td>"
                 f"<td>{vals[0]}</td><td>{e['unit']}</td><td>{vals[1]}</td>"
@@ -1101,7 +1110,8 @@ def build_html(results, elapsed):
                 '<th>均值/最小/最大</th><th>单位</th><th>样本数</th><th>数据状态</th></tr>'
                 + "".join(extra_rows) + '</table>')
 
-        charts.append({"id": f"c_{r['motor']}", "motor": r["motor"],
+        # canvas id 用序号（电机名来自 Excel，用户可控——进 DOM id/JS 选择器有注入面）
+        charts.append({"id": f"chart_{_ci}", "motor": r["motor"],
                        "node": r.get("node", r["motor"]),
                        "labels": [d["d"] for d in daily],
                        "means": [d["mean"] for d in daily],
@@ -1117,11 +1127,11 @@ def build_html(results, elapsed):
             chart_area = f"""
   <div style="font-weight:500;font-size:13px;margin:10px 0 6px;">电流日趋势（稳态均值 A）</div>
   <div style="position:relative;width:100%;height:180px;">
-    <canvas id="{c['id']}" role="img" aria-label="{c.get('node', c['motor'])} 稳态电流日趋势">电流趋势图</canvas>
+    <canvas id="{c['id']}" role="img" aria-label="{_esc(c.get('node', c['motor']))} 稳态电流日趋势">电流趋势图</canvas>
   </div>"""
         chart_blocks.append(f"""
 <div style="border:0.5px solid #e5e5e5;border-radius:8px;padding:12px 16px;margin:12px 0;">
-  <div style="font-weight:500;font-size:14px;margin-bottom:2px;">{c['motor']} <span style="font-size:11px;color:#888;">{c.get('node', '')}</span></div>
+  <div style="font-weight:500;font-size:14px;margin-bottom:2px;">{_esc(c['motor'])} <span style="font-size:11px;color:#888;">{_esc(c.get('node', ''))}</span></div>
   <div style="font-size:11px;color:#666;">{c.get('plate', '')}</div>
   <ul style="font-size:12px;color:#555;margin:8px 0 0;padding-left:18px;">{c['reasons']}</ul>
   {chart_area}

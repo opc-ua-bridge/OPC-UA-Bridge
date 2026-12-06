@@ -177,6 +177,8 @@ def create_preview(data: bytes, filename: str, username: str,
         raise SyncError(400, "只接受 .xlsx 点位清单")
     if not data or len(data) > MAX_UPLOAD:
         raise SyncError(400, "文件为空或超过 5 MB 上限")
+    if data[:4] != b"PK\x03\x04":
+        raise SyncError(400, "文件不是有效的 .xlsx（缺少 ZIP 魔数，拒绝 .xls/.xlsm 或伪造扩展名）")
 
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     pid = uuid.uuid4().hex[:16]

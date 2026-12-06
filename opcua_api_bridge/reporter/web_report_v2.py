@@ -289,10 +289,24 @@ BUILDERS: Dict[str, Callable] = {}
 
 
 def _header_cell(ws, value: str) -> WriteOnlyCell:
-    c = WriteOnlyCell(ws, value=value)
+    c = WriteOnlyCell(ws, value=_safe_text(value))
     c.font = Font(bold=True, color=COLOR_HEADER_FONT, size=11)
     c.fill = PatternFill("solid", fgColor=COLOR_HEADER_BG)
     return c
+
+
+def _safe_text(v):
+    """公式注入防护（CSV Injection）：openpyxl 把 '=' 开头的字符串识别为公式，
+    Excel 打开时会被执行。文本单元格若以 =+-@ 或制表符开头，前置单引号强制文本化。
+    数值类型不受影响。"""
+    if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t"):
+        return "'" + v
+    return v
+
+
+def _safe_row(row):
+    """整行公式注入防护：ws.append 前统一过 _safe_text。"""
+    return [_safe_text(v) for v in row]
 
 
 def build_timeseries(wb, spec: SheetSpec, ctx: ReportContext):
@@ -303,7 +317,7 @@ def build_timeseries(wb, spec: SheetSpec, ctx: ReportContext):
         # 表头备注单位，数据格只放纯数值
         title = f"{col.short} ({col.unit})" if col.unit else col.short
         cells.append(_header_cell(ws, title))
-    ws.append(cells)
+    ws.append(_safe_row(cells))
     ws.freeze_panes = "A2"
     ws.column_dimensions["A"].width = 20
     for i in range(2, len(spec.columns) + 2):
@@ -315,7 +329,7 @@ def build_timeseries(wb, spec: SheetSpec, ctx: ReportContext):
         for arr in arrays:
             v = arr[row_i]
             row.append("" if math.isnan(v) else v)
-        ws.append(row)
+        ws.append(_safe_row(row))
 
 
 BUILDERS["timeseries"] = build_timeseries

@@ -1329,6 +1329,13 @@ function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
+// onclick 等内联 JS 上下文的参数转义：先 JS 字符串转义（\ 和 '），
+// 再 HTML 转义（防属性闭合与 </script>）。用于位号/电机 id 等用户可控值进内联事件。
+function _jsattr(s) {
+  return String(s == null ? '' : s)
+    .replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+    .replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
 // 账号名放进内联 onclick 的 JS 字符串里时，不能走上面那套 HTML 实体转义 ——
 // HTML 解析会先把 &quot; 还原成 "，反而把属性截断。账号本就受白名单约束，直接过滤。
 function jsName(s) {
@@ -1463,15 +1470,15 @@ document.addEventListener('click', e => {
 function buildGroupMultiSelect(panelId) {
   const head = '<label class="ms-opt ms-all"><input type="checkbox" class="ms-all-cb" checked onchange="checkAll(\'' + panelId + '\', this.checked)">全部</label>';
   document.getElementById(panelId).innerHTML = head + CONFIG.groups.map(g =>
-    '<label class="ms-opt"><input type="checkbox" value="' + g.name + '" checked onchange="applyFilters();syncAll(\'' + panelId + '\')">' +
-    g.name + '<span class="ms-n">' + g.nodes.length + '</span></label>'
+    '<label class="ms-opt"><input type="checkbox" value="' + esc(g.name) + '" checked onchange="applyFilters();syncAll(\'' + panelId + '\')">' +
+    esc(g.name) + '<span class="ms-n">' + g.nodes.length + '</span></label>'
   ).join('');
 }
 function buildKindMultiSelect(panelId) {
   const head = '<label class="ms-opt ms-all"><input type="checkbox" class="ms-all-cb" checked onchange="checkAll(\'' + panelId + '\', this.checked)">全部</label>';
   document.getElementById(panelId).innerHTML = head + CONFIG.kinds.map(k =>
-    '<label class="ms-opt"><input type="checkbox" value="' + k.code + '" checked onchange="applyFilters();syncAll(\'' + panelId + '\')">' +
-    k.label + ' ' + k.code + '<span class="ms-n">' + k.count + '</span></label>'
+    '<label class="ms-opt"><input type="checkbox" value="' + esc(k.code) + '" checked onchange="applyFilters();syncAll(\'' + panelId + '\')">' +
+    esc(k.label) + ' ' + esc(k.code) + '<span class="ms-n">' + k.count + '</span></label>'
   ).join('');
 }
 function buildStatusMultiSelect() {
@@ -1668,8 +1675,8 @@ function renderBasket() {
     box.innerHTML = '<span class="chip-empty">在上方卡片点方框选点，最多 20 个</span>';
   } else {
     box.innerHTML = Array.from(basket).map(id =>
-      '<span class="chip">' + id +
-      '<span class="chip-x" onclick="removeFromBasket(\'' + id + '\')">✕</span></span>'
+      '<span class="chip">' + esc(id) +
+      '<span class="chip-x" onclick="removeFromBasket(\'' + _jsattr(id) + '\')">✕</span></span>'
     ).join('');
   }
   updateEstimate();
@@ -1705,13 +1712,13 @@ function renderCardsFromState() {
       ? (sem.fault_label || 'Bad')
       : (good ? (sem.normal_label || 'Good') : (sem.fault_label || 'Bad'));
     return '<div class="card' + (good ? '' : ' err') + (picked ? ' picked' : '') +
-      '" data-card-node="' + p.id + '" onclick="openPopup(\'' + p.id + '\')">' +
-      '<span class="card-check" onclick="event.stopPropagation();toggleBasket(\'' + p.id + '\')" title="加入/移出查询篮"></span>' +
-      '<div class="label" title="' + p.group + ' · ' + p.id + '">' + p.id + '</div>' +
-      '<div class="desc" title="' + (p.desc || '').replace(/"/g, '&quot;') + '">' + (p.desc || '') + '</div>' +
-      '<div class="value">' + val + '<span class="unit">' + unitText(p.unit) + '</span></div>' +
-      '<div class="meta"><span style="color:' + (good ? 'var(--green)' : 'var(--red)') + '">' + errTxt +
-      '</span> · ' + p.group + '</div></div>';
+      '" data-card-node="' + esc(p.id) + '" onclick="openPopup(\'' + _jsattr(p.id) + '\')">' +
+      '<span class="card-check" onclick="event.stopPropagation();toggleBasket(\'' + _jsattr(p.id) + '\')" title="加入/移出查询篮"></span>' +
+      '<div class="label" title="' + esc(p.group) + ' · ' + esc(p.id) + '">' + esc(p.id) + '</div>' +
+      '<div class="desc" title="' + esc(p.desc || '') + '">' + esc(p.desc || '') + '</div>' +
+      '<div class="value">' + val + '<span class="unit">' + esc(unitText(p.unit)) + '</span></div>' +
+      '<div class="meta"><span style="color:' + (good ? 'var(--green)' : 'var(--red)') + '">' + esc(errTxt) +
+      '</span> · ' + esc(p.group) + '</div></div>';
   }).join('');
 }
 
@@ -1883,15 +1890,15 @@ function buildErrPoints() {
 function buildFaultGroupSelect() {
   const head = '<label class="ms-opt ms-all"><input type="checkbox" class="ms-all-cb" checked onchange="checkAll(\'faultGroupMsPanel\', this.checked, updateFaultMsLabel)">全部</label>';
   document.getElementById('faultGroupMsPanel').innerHTML = head + CONFIG.groups.map(g =>
-    '<label class="ms-opt"><input type="checkbox" value="' + g.name + '" checked onchange="syncAll(\'faultGroupMsPanel\');updateFaultMsLabel()">' +
-    g.name + '</label>'
+    '<label class="ms-opt"><input type="checkbox" value="' + esc(g.name) + '" checked onchange="syncAll(\'faultGroupMsPanel\');updateFaultMsLabel()">' +
+    esc(g.name) + '</label>'
   ).join('');
 }
 function buildFaultKindSelect() {
   const head = '<label class="ms-opt ms-all"><input type="checkbox" class="ms-all-cb" checked onchange="checkAll(\'faultKindMsPanel\', this.checked, updateFaultMsLabel)">全部</label>';
   document.getElementById('faultKindMsPanel').innerHTML = head + CONFIG.kinds.map(k =>
-    '<label class="ms-opt"><input type="checkbox" value="' + k.code + '" checked onchange="syncAll(\'faultKindMsPanel\');updateFaultMsLabel()">' +
-    k.label + ' ' + k.code + '</label>'
+    '<label class="ms-opt"><input type="checkbox" value="' + esc(k.code) + '" checked onchange="syncAll(\'faultKindMsPanel\');updateFaultMsLabel()">' +
+    esc(k.label) + ' ' + esc(k.code) + '</label>'
   ).join('');
 }
 function updateFaultMsLabel() {
@@ -1960,8 +1967,8 @@ function renderFaultTable(results, cands) {
     const id = r.display_name;
     const meta = cands.find(c => c.id === shortId(id)) || {};
     return '<tr>' +
-      '<td title="' + id + '">' + id + '</td>' +
-      '<td>' + (meta.group || '-') + '</td>' +
+      '<td title="' + esc(id) + '">' + esc(id) + '</td>' +
+      '<td>' + esc(meta.group || '-') + '</td>' +
       '<td style="color:var(--red);font-weight:600" title="0→1→0 记 1 次；恢复后 60 秒内又变 1 判定为抖动并丢弃">' + (r.event_count || 0) + '</td>' +
       '<td style="color:var(--red);font-weight:600" title="默认口径（恢复后 60 秒内的抖动不计）累计时长">' + fmtDur(r.fault_seconds) + '</td>' +
       '<td style="color:var(--red);font-weight:600" title="严格口径：非抖动且单次持续超过 5 秒（5 秒以内只算普通故障）">' + (r.strict_event_count || 0) + '</td>' +
@@ -2122,7 +2129,10 @@ async function exportFaultEventList() {
 // ---------- Excel 多 Sheet 导出（SpreadsheetML 2003，HTML 表格无法做多 Sheet） ----------
 function _escXml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
 function _xlsCell(v, style, isNum) {
-  const t = (v === null || v === undefined) ? '' : String(v);
+  let t = (v === null || v === undefined) ? '' : String(v);
+  // 公式注入防护：以 =+-@ 或制表符开头的文本前置单引号强制文本化
+  //（防描述/位号类用户可控文本经导出在他人 Excel 中执行公式）
+  if (t && !isNum && /^[=+\-@\t\r]/.test(t)) t = "'" + t;
   if (t === '') return '<Cell' + (style ? ' ss:StyleID="' + style + '"' : '') + '/>';
   const type = (isNum && !isNaN(Number(t))) ? 'Number' : 'String';
   return '<Cell' + (style ? ' ss:StyleID="' + style + '"' : '') + '><Data ss:Type="' + type + '">' + _escXml(t) + '</Data></Cell>';
@@ -3767,7 +3777,7 @@ function motorBaselineRenderChips() {
   box.innerHTML = '<span style="color:var(--text2)">已选：</span>' + [..._baselineSel].map(mid =>
     '<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 6px 3px 9px;border:1px solid var(--border);border-radius:12px;background:var(--bg);color:var(--text)">'
     + esc(mid)
-    + '<span onclick="event.stopPropagation();motorBaselineToggleSel(\'' + mid + '\')" title="移除" '
+    + '<span onclick="event.stopPropagation();motorBaselineToggleSel(\'' + _jsattr(mid) + '\')" title="移除" '
     + 'style="cursor:pointer;color:var(--text2);font-size:13px;line-height:1;padding:0 2px">×</span></span>'
   ).join('') + '<span onclick="motorBaselineSelClear()" style="color:var(--accent);cursor:pointer;margin-left:2px">清空</span>';
 }
@@ -3795,7 +3805,7 @@ function motorBaselineRenderDrop() {
     const box = 'display:inline-flex;width:14px;height:14px;border:1px solid var(--border);border-radius:3px;'
       + 'align-items:center;justify-content:center;font-size:10px;line-height:1;'
       + (checked ? 'background:var(--accent);border-color:var(--accent);color:#fff' : 'background:transparent;color:transparent');
-    return '<div onclick="event.stopPropagation();motorBaselineToggleSel(\'' + m.motor_id + '\')" style="display:flex;align-items:center;gap:10px;padding:8px 12px;font-size:12px;cursor:pointer;border-bottom:1px solid var(--border)" '
+    return '<div onclick="event.stopPropagation();motorBaselineToggleSel(\'' + _jsattr(m.motor_id) + '\')" style="display:flex;align-items:center;gap:10px;padding:8px 12px;font-size:12px;cursor:pointer;border-bottom:1px solid var(--border)" '
       + 'onmouseover="this.style.background=\'var(--bg)\'" onmouseout="this.style.background=\'transparent\'">'
       + '<span style="' + box + '">✓</span>'
       + '<span style="color:var(--text);font-weight:500">' + esc(m.motor_id) + '</span>'
@@ -3891,7 +3901,7 @@ function renderMotorBaselineTable() {
         + '<td style="padding:8px 4px">' + stateTxt + '</td>'
         + '<td style="padding:8px 4px">' + meanTxt + '</td>'
         + '<td style="padding:8px 4px;white-space:nowrap">'
-        + '<button class="btn btn-outline" onclick="resetMotorBaseline(\'' + m.motor_id + '\',\'' + m.code + '\')" title="设该测点基线起点=今天，之后每月自动累积">重置</button> '
+        + '<button class="btn btn-outline" onclick="resetMotorBaseline(\'' + _jsattr(m.motor_id) + '\',\'' + _jsattr(m.code) + '\')" title="设该测点基线起点=今天，之后每月自动累积">重置</button> '
         + undoBtn + '</td></tr>';
     });
     html += '</table></div>';
