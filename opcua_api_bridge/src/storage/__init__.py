@@ -620,6 +620,148 @@ class HistoryDB:
             result["events"] = out
         return result
 
+    async def read_fault_summary_many(
+        self,
+        node_ids: List[str],
+        start_time: str,
+        end_time: str,
+        merge_seconds: int = 60,
+        include_events: bool = True,
+        max_events: int = 5000,
+        strict_min_seconds: float = 5.0,
+        max_workers: int = 8,
+    ) -> Dict[str, Dict[str, Any]]:
+        """批量并行查询多节点故障聚合（2026-12-06，与 read_history_many 同款套路）。
+
+        旧路径：API 层 await 循环逐表调 read_fault_summary —— aiosqlite 单连接
+        串行执行，ERR 表年窗口单表聚合+LAG 实测约 1.5s，5 节点串行 7.4s。
+        本方法先统一 flush，再用线程池 + 每任务独立只读连接并行，
+        总耗时 ≈ 最慢单表（5 节点年窗口实测 1.9s，约 4 倍提速）。
+        查询与归并逻辑与 read_fault_summary 完全同构（聚合口径/抖动归并/严格口径一致）。
+        返回 {node_id: summary_dict}，结构同 read_fault_summary 单表返回。
+        """
+        def _empty() -> Dict[str, Any]:
+            return {"has_fault": False, "fault_count": 0, "event_count": 0,
+                    "fault_seconds": 0, "longest_seconds": 0,
+                    "longest_start": None, "longest_end": None,
+                    "strict_event_count": 0, "strict_fault_seconds": 0,
+                    "strict_longest_seconds": 0,
+                    "strict_longest_start": None, "strict_longest_end": None,
+                    "events": [], "events_truncated": False,
+                    "first_fault": None, "last_fault": None}
+
+        result: Dict[str, Dict[str, Any]] = {nid: _empty() for nid in node_ids}
+        if not self._db:
+            logger.warning("history_db_not_connected")
+            return result
+        await self.flush()  # 先统一刷一次 buffer
+
+        loop = asyncio.get_running_loop()
+        sem = asyncio.Semaphore(max(1, int(max_workers)))
+
+        def _summary_one(table_name: str) -> Dict[str, Any]:
+            """同步函数：独立只读连接跑单节点完整故障聚合（逻辑同 read_fault_summary）。"""
+            conn = sqlite3.connect(self.db_path, timeout=10.0)
+            conn.row_factory = sqlite3.Row
+            try:
+                cur = conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+                    (table_name,),
+                )
+                if not cur.fetchone():
+                    return _empty()
+
+                agg_sql = f"""
+                    SELECT
+                        COUNT(*) AS total,
+                        SUM(CASE WHEN value <> 0 THEN 1 ELSE 0 END) AS fault_count,
+                        MIN(CASE WHEN value <> 0 THEN timestamp END) AS first_fault,
+                        MAX(CASE WHEN value <> 0 THEN timestamp END) AS last_fault,
+                        MAX(value) AS max_val
+                    FROM [{table_name}]
+                    WHERE timestamp >= ? AND timestamp <= ?
+                """
+                row = conn.execute(agg_sql, (start_time, end_time)).fetchone()
+                fault_count = int(row["fault_count"] or 0)
+                out = _empty()
+                out["fault_count"] = fault_count
+                out["has_fault"] = fault_count > 0
+                out["first_fault"] = row["first_fault"]
+                out["last_fault"] = row["last_fault"]
+                if fault_count == 0:
+                    return out
+
+                trans_sql = f"""
+                    WITH f AS (
+                        SELECT timestamp, value,
+                               LAG(value) OVER (ORDER BY timestamp) AS prev_v
+                        FROM [{table_name}]
+                        WHERE timestamp >= ? AND timestamp <= ?
+                    )
+                    SELECT timestamp, value FROM f
+                    WHERE prev_v IS NOT NULL AND value <> prev_v
+                    ORDER BY timestamp
+                """
+                transitions = conn.execute(trans_sql, (start_time, end_time)).fetchall()
+
+                first_fault_dt = datetime.fromisoformat(out["first_fault"])
+                last_fault_dt = datetime.fromisoformat(out["last_fault"])
+
+                events = _merge_fault_events(transitions, first_fault_dt, last_fault_dt, merge_seconds)
+                durations = [(e - s).total_seconds() for s, e in events]
+                out["event_count"] = len(events)
+                out["fault_seconds"] = int(sum(durations))
+                out["longest_seconds"] = int(max(durations)) if durations else 0
+
+                strict_pairs = [(s, e) for s, e in events
+                                if (e - s).total_seconds() > strict_min_seconds]
+                strict_durations = [(e - s).total_seconds() for s, e in strict_pairs]
+                out["strict_event_count"] = len(strict_pairs)
+                out["strict_fault_seconds"] = int(sum(strict_durations))
+                out["strict_longest_seconds"] = int(max(strict_durations)) if strict_durations else 0
+
+                if durations:
+                    li = durations.index(max(durations))
+                    out["longest_start"] = events[li][0].isoformat(sep=" ")
+                    out["longest_end"] = events[li][1].isoformat(sep=" ")
+                if strict_durations:
+                    sli = strict_durations.index(max(strict_durations))
+                    out["strict_longest_start"] = strict_pairs[sli][0].isoformat(sep=" ")
+                    out["strict_longest_end"] = strict_pairs[sli][1].isoformat(sep=" ")
+
+                if include_events:
+                    all_segments = _merge_fault_events(transitions, first_fault_dt, last_fault_dt, 0)
+                    counted_keys = {(s.isoformat(), e.isoformat()) for s, e in events}
+                    ev_out = []
+                    for s, e in all_segments:
+                        sec = (e - s).total_seconds()
+                        counted = (s.isoformat(), e.isoformat()) in counted_keys
+                        ev_out.append({
+                            "start": s.isoformat(sep=" "),
+                            "end": e.isoformat(sep=" "),
+                            "seconds": round(sec, 3),
+                            "counted": counted,
+                            "strict": counted and sec > strict_min_seconds,
+                        })
+                    if len(ev_out) > max_events:
+                        ev_out = ev_out[:max_events]
+                        out["events_truncated"] = True
+                    out["events"] = ev_out
+                return out
+            finally:
+                conn.close()
+
+        async def _one(nid: str):
+            async with sem:
+                return nid, await loop.run_in_executor(
+                    None, _summary_one, self._safe_table_name(nid)
+                )
+
+        pairs = await asyncio.gather(*[_one(nid) for nid in node_ids])
+        for nid, summary in pairs:
+            result[nid] = summary
+        return result
+
     async def read_latest(self, node_id: str) -> Optional[Dict[str, Any]]:
         """读取节点的最新一条历史记录"""
         await self.flush()

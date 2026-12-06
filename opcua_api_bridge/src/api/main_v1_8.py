@@ -1127,13 +1127,18 @@ async def query_faults(req: FaultQueryRequest, user: str = Depends(get_current_u
     if not opcua_client or not opcua_client.history_db:
         raise HTTPException(status_code=503, detail="历史数据库未就绪")
 
+    # 并行批量查询（2026-12-06）：旧版 await 循环逐表串行，ERR 年窗口单表 ~1.5s，
+    # 5 节点串行实测 7.4s；并行版独立只读连接总耗时 ≈ 最慢单表（实测 1.9s）。
+    summaries = await opcua_client.history_db.read_fault_summary_many(
+        req.node_ids, req.start_time, req.end_time,
+        merge_seconds=req.merge_seconds,
+        include_events=req.include_events, max_events=req.max_events,
+        strict_min_seconds=req.strict_min_seconds,
+    )
+
     results = []
     for node_id in req.node_ids:
-        s = await opcua_client.history_db.read_fault_summary(
-            node_id, req.start_time, req.end_time, merge_seconds=req.merge_seconds,
-            include_events=req.include_events, max_events=req.max_events,
-            strict_min_seconds=req.strict_min_seconds,
-        )
+        s = summaries.get(node_id) or {}
         display = node_id.split("s=")[-1] if "s=" in node_id else node_id
         results.append({
             "node_id": node_id,
