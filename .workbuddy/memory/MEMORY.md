@@ -524,7 +524,7 @@ TIT 温度 / FIT 流量 / PIT 压力 / IIAS 电流 / LIT 液位 / AIT 分析仪 
 
 bat 踩坑速记：含中文/反斜杠的 bat 一律 Write UTF-8 → `iconv -f UTF-8 -t GBK | sed 's/$/\r/'` 落盘（**禁 printf 直写**，路径被转义成 `C://`）；`call :RUN` 必须带完整脚本路径；子程序内别提前 `del` 日志（后续 `findstr` 标记检不到）；测 findstr 逻辑写独立 GBK bat 在 cmd 跑（Git Bash 塞引号参数假阴性）；COM 建 .lnk 被安全策略拦且用户不要桌面文件，只留项目根 bat。
 
-## 18. P1-1 导出/查询性能治理（2026-12-03 落地，待用户验收）
+## 18. P1-1 导出/查询性能治理（2026-12-03 落地，2026-12-06 用户验收通过）
 
 **导出**：看板「📥 导出 Excel」改为**前端本地生成**（`_downloadXlsMulti` SpreadsheetML + `_bucketGridNum` 桶对齐，单位走 UNIT_MAP），数据源=画面查询结果 `lastQueryData`（所见即所得）。`/api/v1/history/export` 旧端点仍在但零调用，观察期后删（-120 行）。画图与导出解耦：`_decimateForDraw` 抽稀 ≤5万/条数画图防主线程冻结，导出用全量。
 

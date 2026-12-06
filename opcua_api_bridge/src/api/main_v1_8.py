@@ -29,8 +29,6 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 import structlog
 from pydantic import BaseModel, Field
-import openpyxl
-from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
 import jwt
 
 from src.config.settings import settings
@@ -1104,121 +1102,6 @@ async def batch_history_query(req: BatchHistoryRequest, user: str = Depends(get_
     return {"series": series, "interval_seconds": req.interval_seconds, "total_points": total}
 
 
-@app.post("/api/v1/history/export", tags=["历史数据"])
-async def batch_history_export(req: BatchHistoryRequest, user: str = Depends(get_current_user)):
-    """
-    批量查询历史数据并导出为 Excel 文件。
-    - 参数与 /api/v1/history/query 一致
-    - 返回 .xlsx 文件流
-    """
-    if not opcua_client or not opcua_client.history_db:
-        raise HTTPException(status_code=503, detail="历史数据库未就绪")
-    await _guard_window_points(req.start_time, req.end_time, req.interval_seconds,
-                               node_ids=req.node_ids, history_db=opcua_client.history_db)
-
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "历史数据报表"
-
-    # 样式
-    header_font = Font(bold=True, size=11, color="FFFFFF")
-    header_fill = PatternFill(start_color="2F5496", end_color="2F5496", fill_type="solid")
-    header_align = Alignment(horizontal="center", vertical="center")
-    thin_border = Border(
-        left=Side(style="thin"), right=Side(style="thin"),
-        top=Side(style="thin"), bottom=Side(style="thin"),
-    )
-
-    # 表头
-    ws.cell(row=1, column=1, value="时间").font = header_font
-    ws.cell(row=1, column=1).fill = header_fill
-    ws.cell(row=1, column=1).alignment = header_align
-    ws.cell(row=1, column=1).border = thin_border
-
-    col_idx = 2
-    for node_id in req.node_ids:
-        display = node_id.split("s=")[-1] if "s=" in node_id else node_id
-        # 表头备注单位
-        if "FIQ" in display.upper():
-            display = f"{display} (kg)"
-        elif "FIT" in display.upper() and "ERR" not in display.upper():
-            display = f"{display} (kg/h)"
-        elif "IIAS" in display.upper() and "ERR" not in display.upper():
-            display = f"{display} (A)"
-        elif "ERR" in display.upper():
-            display = f"{display} (0/1)"
-        cell = ws.cell(row=1, column=col_idx, value=display)
-        cell.font = header_font
-        cell.fill = header_fill
-        cell.alignment = header_align
-        cell.border = thin_border
-        col_idx += 1
-
-    # 数据：按固定时间桶对齐（解决不同节点时间戳毫秒差异导致匹配失败的问题）
-    start_ts = datetime.fromisoformat(req.start_time).timestamp()
-    end_ts = datetime.fromisoformat(req.end_time).timestamp()
-    interval = req.interval_seconds
-    # 生成固定时间桶序列
-    bucket_ts_list = []
-    t = start_ts
-    while t <= end_ts:
-        bucket_ts_list.append(t)
-        t += interval
-
-    # 收集各节点数据并分配桶
-    all_series = {}
-    for node_id in req.node_ids:
-        rows = await opcua_client.history_db.read_history(
-            node_id=node_id, start_time=req.start_time,
-            end_time=req.end_time, interval_seconds=req.interval_seconds,
-        )
-        # 按桶分配：每个桶取离桶起始时间最近的值
-        bucket_vals = {}
-        bucket_min_dist = {}
-        for row in rows:
-            try:
-                ts = datetime.fromisoformat(row["timestamp"]).timestamp()
-            except (ValueError, TypeError):
-                continue
-            if ts < start_ts or ts > end_ts:
-                continue
-            bucket_idx = int((ts - start_ts) / interval)
-            bucket_start = start_ts + bucket_idx * interval
-            dist = abs(ts - bucket_start)
-            if bucket_idx not in bucket_vals or dist < bucket_min_dist[bucket_idx]:
-                bucket_vals[bucket_idx] = row["value"]
-                bucket_min_dist[bucket_idx] = dist
-        all_series[node_id] = bucket_vals
-
-    for row_idx, bucket_ts in enumerate(bucket_ts_list, start=2):
-        bucket_idx = row_idx - 2
-        # 格式化显示时间（去掉毫秒）
-        label = datetime.fromtimestamp(bucket_ts).strftime("%Y-%m-%d %H:%M:%S")
-        ws.cell(row=row_idx, column=1, value=label).border = thin_border
-        for col_offset, node_id in enumerate(req.node_ids):
-            val = all_series.get(node_id, {}).get(bucket_idx)
-            cell = ws.cell(row=row_idx, column=2 + col_offset, value=val)
-            cell.border = thin_border
-            if val is not None:
-                cell.number_format = '0.00'
-
-    # 调整列宽
-    ws.column_dimensions["A"].width = 22
-    for i in range(len(req.node_ids)):
-        col_letter = openpyxl.utils.get_column_letter(2 + i)
-        ws.column_dimensions[col_letter].width = 16
-
-    output = io.BytesIO()
-    wb.save(output)
-    output.seek(0)
-
-    filename = f"opcua_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
-    return StreamingResponse(
-        output,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
-
 class FaultQueryRequest(BaseModel):
     node_ids: List[str] = Field(..., description="ERR 节点ID列表，如 ['ns=1;s=FIT_05R301F01.ERR']")
     start_time: str = Field(..., description="起始时间 ISO格式")
@@ -1343,7 +1226,7 @@ def _report_progress(job_id: str, pct: int, msg: str):
 
 
 def _run_report_job(job_id: str, req: dict):
-    """在线程池中执行：同步阻塞的 SQLite 查询 + openpyxl 流式写。"""
+    """在线程池中执行报表生成：同步阻塞的 SQLite 查询 + web_report_v2 的 openpyxl 流式写。"""
     with _REPORT_JOBS_LOCK:
         job = _REPORT_JOBS.get(job_id)
         if job:
