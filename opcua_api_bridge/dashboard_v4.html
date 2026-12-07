@@ -2802,6 +2802,20 @@ function exportPopupData() {
   let prevMs = null;
   let gapRows = 0;
   let gapCount = 0;
+  // 查询窗口起点 → 第一个数据点之间的断链期也要留白（2026-12-07 补）：
+  // 主面板从窗口起点铺满，弹窗此前从首数据点开始——00:00~16:34 的断链期被整段剔除，口径不一致。
+  const wStartRaw = document.getElementById('popupStartTime').value || '';
+  const wStartMs = wStartRaw ? new Date(wStartRaw).getTime() : NaN;
+  const firstPt = series[0].points[0];
+  const firstMs = firstPt ? new Date(firstPt.timestamp).getTime() : NaN;
+  if (!isNaN(wStartMs) && !isNaN(firstMs) && firstMs - wStartMs > GAP_SEC * 1000) {
+    for (let g = wStartMs; g < firstMs; g += GAP_STEP_MS) {
+      rows.push(`="${fmtTs(new Date(g))}",`);
+      gapRows++;
+    }
+    gapCount++;
+    prevMs = firstMs - GAP_STEP_MS;   // 保证首点与最后留白行的间隔判断连续
+  }
   for (const p of series[0].points) {
     const tMs = new Date(p.timestamp).getTime();
     if (isNaN(tMs)) continue;
