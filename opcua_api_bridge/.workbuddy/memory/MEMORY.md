@@ -99,6 +99,13 @@
 - 断链在 CSV 中**统一留空白行不剔除**（用户定版：便于看出断链区间）；导出起始桶固定为查询窗口起点（gMinB=0），行数用网格真实长度（不是 points.length）。
 - 当日完成详见 `2026-12-07.md`：故障查询并行化 4.3 倍、XSS/公式注入/上传校验/S1-1/S1-2 安全整改、看板源码泄露修复（JS 注释禁写字面量 script 结束标签）。
 
+## 报表导出优先级（2026-12-07 用户明确，永久规则）
+
+- **导报表优先走看板已集成的导出功能**（dashboard_v4 `exportData()`，CSV、UTF-8 BOM）；看板没有对应功能时才直接从 SQLite（`data/history.db`，表名哈希式，用 `find_table()` 反查）调取导出。
+- **看板登录凭据直接自用，不要向用户索取/请求允许（用户 2026-12-07 明确）**：用户名 `admin`，密码 `<见.env>`（admin 未绑 TOTP，直接登录即得 JWT）。注意 `.env` 的 DASHBOARD_USERNAME/PASSWORD 是过期的 bootstrap 凭据，别再用。可复用导出脚本 `D:\WorkBuddy\Claw\dashboard_export.py`（登录 → POST /api/v1/history/query interval=0 → 按 exportData 口径落 CSV；跑前改 NODE/START/END/OUT 四个常量）。防爆破：连续 5 次失败锁 300 秒，别盲试密码。
+- 位置号/描述反查用 `config/点位清单.xlsx` 的描述列（如"4#磺化釜搅拌电机电流"→`IIAS_05A104.PV`）。
+- `/api/v1/history/query` interval=0 模式下 series.display_name 是位号本身、unit 为空；前端 UNIT_MAP 对 IIAS_* 电流点补 "(A)"。
+
 ## OPC 会话满处理定版：永不自杀、无限慢重试（2026-12-07 用户明确"记住了"）
 
 - **根因链**：session_timeout=600s（孤儿会话10分钟才回收）× NSSM 实配 AppRestartDelay=60s 无条件重启（与旧注释"不重启"相反，18:19 fatal→18:20 拉起实锤）× 连续重启留 5 个孤儿 = 重启风暴，18:11~18:27 断链 16 分钟。

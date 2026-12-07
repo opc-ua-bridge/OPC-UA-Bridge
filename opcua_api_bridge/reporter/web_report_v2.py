@@ -59,8 +59,10 @@ COLOR_HEADER_BG = "1F4E79"
 COLOR_HEADER_FONT = "FFFFFF"
 NAN = float("nan")
 
-# 单次导出单元格总量护栏（整月 1min × 309 列 ≈ 1335 万，正常情况下不会触发）
-MAX_CELLS = 20_000_000
+# 单点位行数护栏（2026-12-07 用户定版）：每列 ≤30 万行，与历史查询
+# QUERY_MAX_BUCKETS_PER_SERIES=30 万对齐；总单元格数不再设限（用户明确要求去掉）。
+# 整月 1min = 44640 行，远低于此护栏；该值同时保证低于 Excel 单 sheet 104 万行上限。
+MAX_ROWS_PER_SERIES = 300_000
 
 
 # --------------------------------------------------------------------------- #
@@ -397,10 +399,13 @@ def generate(year: int, month: int, day: Optional[int], interval_minutes: int,
         for col in spec.columns:
             all_columns[col.short] = col
     total_cols = len(all_columns)
-    cells = params.rows * total_cols
-    if cells > MAX_CELLS:
+    # 单点位行数护栏（2026-12-07 用户定版）：每列 ≤30 万行（与历史查询
+    # QUERY_MAX_BUCKETS_PER_SERIES=30万 对齐），同时保证低于 Excel 单 sheet
+    # 104 万行上限。总单元格数不设限（用户明确要求去掉总量限制），
+    # 生成耗时/文件大小由用户自选参数决定，报表在后台线程执行不阻塞 API。
+    if params.rows > MAX_ROWS_PER_SERIES:
         raise ValueError(
-            f"导出量过大（约 {cells / 10000:.0f} 万单元格），"
+            f"单点位行数超限（{params.rows:,} > {MAX_ROWS_PER_SERIES:,}），"
             f"请增大时间间隔或改为按日导出"
         )
 

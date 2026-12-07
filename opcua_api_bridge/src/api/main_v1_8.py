@@ -1282,11 +1282,8 @@ async def create_web_report(req: WebReportRequest,
 
     total_cols = sum(len(s.columns) for s in specs)
     cells = params.rows * total_cols
-    if cells > _web_report.MAX_CELLS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"导出量过大（约 {cells // 10000} 万单元格），请增大时间间隔或改为按日导出",
-        )
+    # 总单元格数不设限（2026-12-07 用户定版：去掉总量限制，只保留
+    # generate 内单点位 30 万行护栏）；cells 仅作响应展示。
 
     with _REPORT_JOBS_LOCK:
         _prune_report_jobs_locked()
