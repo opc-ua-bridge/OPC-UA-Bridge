@@ -2630,8 +2630,7 @@ async function exportData() {
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
-  toast('已导出 ' + nRows.toLocaleString() + ' 行 × ' + lastQueryData.series.length + ' 个点位'
-    + (nRows > 1048576 ? '。注意：数据量超过 1,048,576 行，部分工具可能无法完整显示，建议分批导出' : ''));
+  toast('已导出 ' + nRows.toLocaleString() + ' 行 × ' + lastQueryData.series.length + ' 个点位（CSV）');
 }
 
 function toast(msg, aboveLogin) {
@@ -2794,17 +2793,23 @@ function exportPopupData() {
   const pad = n => String(n).padStart(2, '0');
   const fmtTs = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 
-  // 断链/缺数处插一行空值：与趋势图的断点阈值一致（60 秒）。
-  // 不加这行的话，缺失段在表里直接消失，跟「数据正常但值没变」看不出区别。
+  // 断链/缺数处逐行留白（2026-12-07 定版，与主面板导出统一）：
+  // 旧版只在缺口中点插一行空值，3 分钟断链只留 1 行、其余空行全被"剔除"；
+  // 现按心跳间隔 10 秒铺满缺口，断链区间一眼可见。原始采样点一行不丢。
   const GAP_SEC = 60;
+  const GAP_STEP_MS = 10000;
   const rows = [];
   let prevMs = null;
+  let gapRows = 0;
   let gapCount = 0;
   for (const p of series[0].points) {
     const tMs = new Date(p.timestamp).getTime();
     if (isNaN(tMs)) continue;
     if (prevMs !== null && (tMs - prevMs) / 1000 > GAP_SEC) {
-      rows.push(`="${fmtTs(new Date(prevMs + (tMs - prevMs) / 2))}",`);
+      for (let g = prevMs + GAP_STEP_MS; g < tMs; g += GAP_STEP_MS) {
+        rows.push(`="${fmtTs(new Date(g))}",`);
+        gapRows++;
+      }
       gapCount++;
     }
     rows.push(`="${fmtTs(new Date(tMs))}",${p.value !== null ? p.value.toFixed(2) : ''}`);
@@ -2823,8 +2828,7 @@ function exportPopupData() {
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
   toast(`已导出 ${rows.length} 条历史数据`
-    + (gapCount ? `（含 ${gapCount} 处数据缺口，已各插一行空值）` : '')
-    + (rows.length > 1048576 ? '。注意：数据量超过 1,048,576 行，部分工具可能无法完整显示，建议分批导出' : ''));
+    + (gapCount ? `（含 ${gapCount} 处断链，已留白 ${gapRows} 行空值）` : ''));
 }
 
 function updatePopupRtChart() {
