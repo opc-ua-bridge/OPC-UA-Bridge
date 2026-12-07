@@ -2862,43 +2862,16 @@ async function exportPopupData() {
   const pad = n => String(n).padStart(2, '0');
   const fmtTs = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 
-  // 断链/缺数处逐行留白（2026-12-07 定版，与主面板导出统一）：
-  // 旧版只在缺口中点插一行空值，3 分钟断链只留 1 行、其余空行全被"剔除"；
-  // 现按心跳间隔 10 秒铺满缺口，断链区间一眼可见。原始采样点一行不丢。
-  const GAP_SEC = 60;
-  const GAP_STEP_MS = 10000;
+  // 单点导出定版（2026-12-07，用户明确）：纯有效值列表——
+  // ERR/故障点彻底删除，断链期不铺空白行。单点没有多列对齐需求，
+  // 时间跳变本身就是断链标记，不需要空白行占位（与主面板多列导出口径不同是有意的）。
   const rows = [];
-  let prevMs = null;
-  let gapRows = 0;
-  let gapCount = 0;
-  // 查询窗口起点 → 第一个数据点之间的断链期也要留白（2026-12-07 补）：
-  // 主面板从窗口起点铺满，弹窗此前从首数据点开始——00:00~16:34 的断链期被整段剔除，口径不一致。
-  const wStartRaw = document.getElementById('popupStartTime').value || '';
-  const wStartMs = wStartRaw ? new Date(wStartRaw).getTime() : NaN;
-  const firstPt = series[0].points[0];
-  const firstMs = firstPt ? new Date(firstPt.timestamp).getTime() : NaN;
-  if (!isNaN(wStartMs) && !isNaN(firstMs) && firstMs - wStartMs > GAP_SEC * 1000) {
-    for (let g = wStartMs; g < firstMs; g += GAP_STEP_MS) {
-      rows.push(`="${fmtTs(new Date(g))}",`);
-      gapRows++;
-    }
-    gapCount++;
-    prevMs = firstMs - GAP_STEP_MS;   // 保证首点与最后留白行的间隔判断连续
-  }
+  let dropped = 0;
   for (const p of series[0].points) {
     const tMs = new Date(p.timestamp).getTime();
     if (isNaN(tMs)) continue;
-    // ERR=1 期间的数据点彻底删除（需求1：连行删掉；gap 留白会接管这段缺口）
-    if (_inErrInterval(tMs, errIv, 0)) continue;
-    if (prevMs !== null && (tMs - prevMs) / 1000 > GAP_SEC) {
-      for (let g = prevMs + GAP_STEP_MS; g < tMs; g += GAP_STEP_MS) {
-        rows.push(`="${fmtTs(new Date(g))}",`);
-        gapRows++;
-      }
-      gapCount++;
-    }
+    if (_inErrInterval(tMs, errIv, 0)) { dropped++; continue; }
     rows.push(`="${fmtTs(new Date(tMs))}",${p.value !== null ? p.value.toFixed(2) : ''}`);
-    prevMs = tMs;
   }
   const csv = BOM + header + '\n' + rows.join('\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
@@ -2912,8 +2885,8 @@ async function exportPopupData() {
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
-  toast(`已导出 ${rows.length} 条历史数据`
-    + (gapCount ? `（含 ${gapCount} 处断链，已留白 ${gapRows} 行空值）` : ''));
+  toast(`已导出 ${rows.length} 条有效数据`
+    + (dropped ? `（已剔除 ERR/故障期间坏点 ${dropped} 条）` : ''));
 }
 
 function updatePopupRtChart() {
