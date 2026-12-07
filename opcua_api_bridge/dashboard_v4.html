@@ -1330,7 +1330,8 @@ function esc(s) {
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 // onclick 等内联 JS 上下文的参数转义：先 JS 字符串转义（\ 和 '），
-// 再 HTML 转义（防属性闭合与 </script>）。用于位号/电机 id 等用户可控值进内联事件。
+// 再 HTML 转义（防属性闭合与 script 结束标签）。用于位号/电机 id 等用户可控值进内联事件。
+// 注意：注释里绝不能写出字面量 script 结束标签，否则 HTML 解析器会提前闭合脚本块。
 function _jsattr(s) {
   return String(s == null ? '' : s)
     .replace(/\\/g, '\\\\').replace(/'/g, "\\'")
