@@ -127,14 +127,15 @@ class HistoryDB:
     def _safe_table_name(self, node_id: str) -> str:
         """将 node_id 转为安全的 SQLite 表名（S1-1 注入面加固，2026-12-07）。
 
-        白名单正则：只允许字母、数字、下划线、点、等号、分号、横线、冒号
-        （实际 node_id 如 ns=1;s=FIT_05R301F01.PV 全在白名单内）。
+        白名单正则：字母、数字、下划线、点、等号、分号、横线、中文（\\u4e00-\\u9fff）。
+        不同厂位点命名习惯不同（有的用下划线、有的用横线、有的直接用中文），
+        全部纳入白名单；实际 node_id 如 ns=1;s=FIT_05R301F01.PV 全在白名单内。
         其余字符（尤其 [ ] 可闭合 SQL 标识符、引号、空格、换行）一律替换成下划线；
         _ensure_table 用 executescript 允许多语句，必须杜绝标识符逃逸。
         替换后再做既有映射（=→_eq_ 等），合法输入的表名完全不变、零兼容影响。
         """
         import re as _re
-        safe = _re.sub(r"[^A-Za-z0-9_.=;]", "_", str(node_id or ""))
+        safe = _re.sub(r"[^A-Za-z0-9_.=;\-\u4e00-\u9fff]", "_", str(node_id or ""))
         safe = safe.replace("=", "_eq_").replace(";", "_sc_").replace(".", "_dot_")
         return f"h_{safe}"
 
