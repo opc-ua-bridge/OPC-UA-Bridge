@@ -2198,6 +2198,60 @@ function _bucketGridNum(series, startStr, iv, fromB) {
   }
   return out;
 }
+// ---------- ERR 剔值工具（2026-12-07，用户需求：ERR=1 期间值不可信） ----------
+// 把 ERR 点的时间序列转成故障区间列表 [[startMs, endMs], ...]。
+// 区间跨过缺数据段：ERR=1 后心跳断链期间没有新点，状态保持直到下一个 ERR=0。
+function _errFaultIntervals(points) {
+  const ivs = [];
+  let inF = false, start = null;
+  for (const p of (points || [])) {
+    const t = new Date(String(p.timestamp).replace(/\.\d+$/, '')).getTime();
+    if (isNaN(t)) continue;
+    const bad = p.value !== null && Number(p.value) !== 0;
+    if (bad && !inF) { inF = true; start = t; }
+    else if (!bad && inF) { inF = false; ivs.push([start, t]); }
+  }
+  if (inF) ivs.push([start, Infinity]);
+  return ivs;
+}
+// tMs 是否落在任一故障区间（桶场景传 ivMs：与桶 [tMs, tMs+ivMs) 有交集即视为故障，保守剔值）
+function _inErrInterval(tMs, ivs, ivMs) {
+  if (!ivs || !ivs.length) return false;
+  const e = tMs + (ivMs || 0);
+  return ivs.some(([a, b]) => a < e && b > tMs);
+}
+// 查点位对应的 ERR 序列并转区间；失败/无 ERR 点返回空数组（导出不剔值，不阻塞）
+async function _fetchErrIntervals(pvNodeIds, startTime, endTime, intervalSeconds) {
+  const ivByNode = {};
+  try {
+    const errIds = [], errOf = {};
+    for (const nid of pvNodeIds) {
+      const base = String(nid).split('s=').pop();
+      const p = ALL_POINTS.find(a => a.id === base);
+      if (p && p.err) {
+        const eid = nsPrefix() + p.err;
+        errIds.push(eid);
+        errOf[nid] = eid;
+      }
+    }
+    if (errIds.length) {
+      const resp = await authFetch(API.query, {
+        method: 'POST',
+        body: JSON.stringify({ node_ids: errIds, start_time: startTime, end_time: endTime, interval_seconds: intervalSeconds })
+      });
+      if (resp.ok) {
+        const d = await resp.json();
+        for (const s of (d.series || [])) {
+          for (const [nid, eid] of Object.entries(errOf)) {
+            if (s.node_id === eid) ivByNode[nid] = _errFaultIntervals(s.points);
+          }
+        }
+      }
+    }
+  } catch (e) { /* ERR 查询失败不阻塞导出 */ }
+  return ivByNode;
+}
+
 function _downloadXlsMulti(filename, sheets) {
   let xml = '<?xml version="1.0" encoding="UTF-8"?>\n<?mso-application progid="Excel.Sheet"?>\n'
     + '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">\n'
@@ -2596,6 +2650,11 @@ async function exportData() {
     toast('所选时间范围内没有数据'); return;
   }
 
+  // ERR 剔值（2026-12-07，需求：仪表 ERR=1 期间值变空白格，行保留不删）
+  const errIvByNode = await _fetchErrIntervals(
+    lastQueryData.series.map(s => s.node_id),
+    lastQueryData.start_time, lastQueryData.end_time, iv);
+
   // 桶对齐（与画图同口径）：每行 = 时间 + 每点位一列，缺失桶留空
   const startMs = new Date(lastQueryData.start_time || '').getTime();
   // 起始桶固定为 0（查询窗口起点）：断链期统一保留空白行，便于从 CSV 看出断链区间。
@@ -2614,11 +2673,15 @@ async function exportData() {
     const ts = !isNaN(startMs) && iv > 0
       ? _fmtLocalFull(new Date(startMs + (gMinB + r) * iv * 1000))
       : (grids.find(g => g.labels[r]) || {labels:[]}).labels[r] || '';
+    const bucketMs = !isNaN(startMs) && iv > 0 ? startMs + (gMinB + r) * iv * 1000 : NaN;
     const cells = ['="' + ts + '"'];
-    for (const g of grids) {
-      const v = g.values[r];
-      cells.push(v == null ? '' : String(v));
-    }
+    lastQueryData.series.forEach((s, si) => {
+      const v = grids[si] ? grids[si].values[r] : null;
+      // ERR=1 期间值不可信 → 空白格（行保留不删，2026-12-07 需求2）
+      const bad = errIvByNode[s.node_id] && !isNaN(bucketMs)
+        ? _inErrInterval(bucketMs, errIvByNode[s.node_id], iv * 1000) : false;
+      cells.push(v == null || bad ? '' : String(v));
+    });
     lines.push(cells.join(','));
   }
   const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
@@ -2780,13 +2843,19 @@ function closePopup() {
   document.getElementById('popupOverlay').classList.remove('open');
 }
 
-function exportPopupData() {
+async function exportPopupData() {
   if (!popupNode || !popupHistData) { toast('请先查询历史数据'); return; }
   const series = popupHistData.series || [];
   if (series.length === 0 || !series[0].points || series[0].points.length === 0) {
     toast('历史数据为空');
     return;
   }
+  // ERR 剔值（2026-12-07，需求1：通讯故障/仪表 ERR=1 期间的值彻底删除——单元格连行删掉；
+  // 删除后形成的缺口由下方 gap 留白逻辑接管，与断链标记一致）
+  const wStartRaw0 = (document.getElementById('popupStartTime').value || '') + ':00';
+  const wEndRaw0 = (document.getElementById('popupEndTime').value || '') + ':00';
+  const errIvByNode = await _fetchErrIntervals([popupNode], wStartRaw0, wEndRaw0, 0);
+  const errIv = errIvByNode[popupNode] || [];
   const unit = pointUnit(popupNode);
   const BOM = '\uFEFF';
   const header = `时间,${popupNode}${unit ? ' (' + unit + ')' : ''}`;
@@ -2819,6 +2888,8 @@ function exportPopupData() {
   for (const p of series[0].points) {
     const tMs = new Date(p.timestamp).getTime();
     if (isNaN(tMs)) continue;
+    // ERR=1 期间的数据点彻底删除（需求1：连行删掉；gap 留白会接管这段缺口）
+    if (_inErrInterval(tMs, errIv, 0)) continue;
     if (prevMs !== null && (tMs - prevMs) / 1000 > GAP_SEC) {
       for (let g = prevMs + GAP_STEP_MS; g < tMs; g += GAP_STEP_MS) {
         rows.push(`="${fmtTs(new Date(g))}",`);
