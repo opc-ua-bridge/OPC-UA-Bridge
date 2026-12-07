@@ -283,6 +283,9 @@ class ReportContext:
     col_data: Dict[str, array]              # short -> 按 axis 索引的 float 数组
     conn: sqlite3.Connection
     on_progress: Callable[[int, str], None]
+    # ERR 剔值（2026-12-07 需求3）：pv_short -> 故障分钟集合（'YYYY-MM-DD HH:MM'）。
+    # 口径与主面板导出一致：ERR=1 期间聚合值不可信 → 单元格留空，行保留不删。
+    err_fault_minutes: Optional[Dict[str, set]] = None
 
 
 BUILDERS: Dict[str, Callable] = {}
@@ -324,11 +327,27 @@ def build_timeseries(wb, spec: SheetSpec, ctx: ReportContext):
         ws.column_dimensions[get_column_letter(i)].width = 22
 
     arrays = [ctx.col_data[c.short] for c in spec.columns]
-    for row_i, (_key, label) in enumerate(ctx.params.axis):
+    efm = ctx.err_fault_minutes or {}
+    step_min = ctx.params.interval_minutes
+    for row_i, (key, label) in enumerate(ctx.params.axis):
         row = [label]
-        for arr in arrays:
-            v = arr[row_i]
-            row.append("" if math.isnan(v) else v)
+        # 该桶覆盖的分钟集合（key='YYYY-MM-DD HH:MM' 为桶起点），懒生成
+        row_fault = None
+        base_dt = None
+        try:
+            base_dt = datetime.strptime(key, "%Y-%m-%d %H:%M")
+        except ValueError:
+            pass
+        for c in spec.columns:
+            v = arrays[spec.columns.index(c)][row_i]
+            bad = False
+            if efm and c.short in efm and base_dt is not None:
+                if row_fault is None:
+                    row_fault = {(base_dt + timedelta(minutes=m)).strftime("%Y-%m-%d %H:%M")
+                                 for m in range(step_min)}
+                bad = bool(row_fault & efm[c.short])
+            # ERR=1 覆盖的桶 → 值空白（行保留不删，2026-12-07 需求3）
+            row.append("" if (math.isnan(v) or bad) else v)
         ws.append(_safe_row(row))
 
 
@@ -416,9 +435,53 @@ def generate(year: int, month: int, day: Optional[int], interval_minutes: int,
                 progress(1 + int(69 * i / total_cols),
                          f"读取点位数据 {i}/{total_cols}")
 
+        # ERR 剔值映射（2026-12-07 需求3）：pv_short -> 故障分钟集合。
+        # 从 GROUPS 的 pv/err 配对找 PV 对应 ERR 点，按分钟桶读 ERR 值；
+        # 前向填充：断链期间 ERR 点无数据，沿用最后一次已知值（故障状态跨断链保持）。
+        try:
+            N2 = _load_nodes_module()
+            ns_prefix = getattr(N2, "NS", "ns=1;s=")
+            pv_err_map: Dict[str, str] = {}
+            for gname in N2.active_groups():
+                gd = N2.GROUPS.get(gname, {})
+                for pv, err in (gd.get("err", {}) or {}).items():
+                    if pv in all_columns and err:
+                        pv_err_map[pv] = err
+            err_fault_minutes: Dict[str, set] = {}
+            start_mb_dt = params.start.replace(second=0, microsecond=0)
+            end_mb_dt = (params.end - timedelta(minutes=1)).replace(second=0, microsecond=0)
+            for ei, (pv, err) in enumerate(pv_err_map.items(), start=1):
+                raw_err = query_node(conn, safe_table_name(ns_prefix + err), start_iso, end_iso)
+                if raw_err:
+                    keys = sorted(raw_err.keys())
+                    fault: set = set()
+                    last_bad = False
+                    ki, n_keys = 0, len(keys)
+                    cur_dt = start_mb_dt
+                    while cur_dt <= end_mb_dt:
+                        mb = cur_dt.strftime("%Y-%m-%d %H:%M")
+                        if ki < n_keys and keys[ki] == mb:
+                            try:
+                                last_bad = float(raw_err[mb]) != 0
+                            except (TypeError, ValueError):
+                                pass
+                            ki += 1
+                        if last_bad:
+                            fault.add(mb)
+                        cur_dt += timedelta(minutes=1)
+                    if fault:
+                        err_fault_minutes[pv] = fault
+                if ei % 10 == 0 or ei == len(pv_err_map):
+                    progress(70, f"读取 ERR 故障区间 {ei}/{len(pv_err_map)}")
+        except Exception as exc:
+            # ERR 剔值失败不阻塞报表生成，只是不剔值
+            progress(70, f"ERR 区间读取失败，跳过剔值: {exc}")
+            err_fault_minutes = {}
+
         ctx = ReportContext(
             params=params, specs=specs, columns=all_columns,
             col_data=col_data, conn=conn, on_progress=progress,
+            err_fault_minutes=err_fault_minutes,
         )
 
         outdir = Path(outdir)
