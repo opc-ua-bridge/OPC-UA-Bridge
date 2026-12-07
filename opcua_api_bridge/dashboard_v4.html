@@ -2168,7 +2168,7 @@ function _faultBucketGrid(series, startStr, iv) {
 }
 // 数值序列版桶对齐：每桶取离桶起点最近的值（与原服务端导出口径一致），缺失桶留空。
 // 供 exportExcel 本地生成 Excel 使用——与 _faultBucketGrid 的区别：保留原始数值而非 0/1。
-function _bucketGridNum(series, startStr, iv) {
+function _bucketGridNum(series, startStr, iv, fromB) {
   const out = { labels: [], values: [] };
   // startStr 来自 queryHistory 存的 body.start_time，已是补过秒的 ISO 格式（如 2026-11-03T10:00:00），
   // 直接解析；不能再次拼接 ':00'（会变成 10:00:00:00 非法日期 → 返回全空 → 导出空表，2026-12-03 修复）
@@ -2185,8 +2185,13 @@ function _bucketGridNum(series, startStr, iv) {
     if (!cur || dist < cur.dist) best.set(b, { dist, value: p.value });
   }
   if (!best.size) return out;
-  const maxB = Math.max(...best.keys());
-  for (let b = 0; b <= maxB; b++) {
+  // 从【最小数据桶】铺到最大桶，而非从查询窗口起点铺满（2026-12-07 修复）：
+  // 断链恢复后数据只覆盖窗口尾部（如查00:00~17:47、实际数据16:34起），
+  // 从窗口起点铺会产生 6 万行空白，且导出行数按点数截断后恰好全落在空白区。
+  const minB = (typeof fromB === 'number' && isFinite(fromB))
+    ? fromB : Math.min(...best.keys());   // 多序列导出时统一用全局最早桶对齐
+  const maxB = Math.max(Math.max(...best.keys()), minB);
+  for (let b = minB; b <= maxB; b++) {
     out.labels.push(_fmtLocalFull(new Date(startMs + b * iv * 1000)));
     const hit = best.get(b);
     out.values.push(hit ? hit.value : null);
@@ -2587,17 +2592,37 @@ async function exportExcel() {
     return;
   }
   const iv = lastQueryData.interval_seconds || 0;
-  const nRows = Math.max(0, ...lastQueryData.series.map(s => s.points.length));
-  if (nRows <= 0) { toast('所选时间范围内没有数据'); return; }
+  if (!lastQueryData.series.some(s => s.points && s.points.length)) {
+    toast('所选时间范围内没有数据'); return;
+  }
 
   // 桶对齐（与画图同口径）：每行 = 时间 + 每点位一列，缺失桶留空
-  const grids = lastQueryData.series.map(s => _bucketGridNum(s.points, lastQueryData.start_time, iv));
+  const startMs = new Date(lastQueryData.start_time || '').getTime();
+  // 全局起始桶：取所有序列最早数据点所在桶，保证多序列时间轴对齐且不带断链期空白
+  // （2026-12-07 修复：旧版从查询窗口起点铺满，断链恢复场景下导出全空）
+  let gMinB = Infinity;
+  for (const s of lastQueryData.series) {
+    for (const p of (s.points || [])) {
+      const tMs = new Date(String(p.timestamp).replace(/\.\d+$/, '')).getTime();
+      if (!isNaN(tMs) && tMs >= startMs && iv > 0) {
+        const b = Math.floor((tMs - startMs) / 1000 / iv);
+        if (b < gMinB) gMinB = b;
+      }
+    }
+  }
+  if (!isFinite(gMinB)) gMinB = 0;
+  const grids = lastQueryData.series.map(s => _bucketGridNum(s.points, lastQueryData.start_time, iv, gMinB));
+  // 行数用网格真实长度（2026-12-07 修复：旧版用 points.length，与桶索引脱节）
+  const nRows = Math.max(0, ...grids.map(g => g.labels.length));
   const q = s => '"' + String(s == null ? '' : s).replace(/"/g, '""') + '"';
   const header = '"时间",' + lastQueryData.series.map(s =>
     q(s.display_name + (UNIT_MAP[s.node_id] ? ' (' + UNIT_MAP[s.node_id] + ')' : ''))).join(',');
   const lines = ['\uFEFF' + header];
   for (let r = 0; r < nRows; r++) {
-    const cells = ['="' + (grids[0].labels[r] || '') + '"'];
+    const ts = !isNaN(startMs) && iv > 0
+      ? _fmtLocalFull(new Date(startMs + (gMinB + r) * iv * 1000))
+      : (grids.find(g => g.labels[r]) || {labels:[]}).labels[r] || '';
+    const cells = ['="' + ts + '"'];
     for (const g of grids) {
       const v = g.values[r];
       cells.push(v == null ? '' : String(v));
