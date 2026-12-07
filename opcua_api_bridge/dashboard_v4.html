@@ -431,7 +431,7 @@ table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
 
     <div style="margin-top:10px; display:flex; gap:8px; align-items:center;">
       <button class="btn" id="btnQuery" onclick="queryHistory()">🔍 查询</button>
-      <button class="btn btn-outline" id="btnExport" onclick="exportExcel()" disabled title="导出画面上这份查询结果（本地生成，秒下）">📥 导出数据</button>
+      <button class="btn btn-outline" id="btnExport" onclick="exportData()" disabled title="导出画面上这份查询结果（本地生成，秒下）">📥 导出数据</button>
       <button class="btn btn-outline" onclick="clearBasket()" title="清空历史查询已选点位">🗑 清空已选</button>
     </div>
   </div>
@@ -545,7 +545,7 @@ table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
     <div class="modal-header">
       <h3 id="popupTitle">节点趋势</h3>
       <div style="display:flex;align-items:center;gap:8px">
-        <button class="modal-export" onclick="exportPopupExcel()">📥 导出数据</button>
+        <button class="modal-export" onclick="exportPopupData()">📥 导出数据</button>
         <button class="modal-close" onclick="closePopup()">✕</button>
       </div>
     </div>
@@ -2167,7 +2167,7 @@ function _faultBucketGrid(series, startStr, iv) {
   return out;
 }
 // 数值序列版桶对齐：每桶取离桶起点最近的值（与原服务端导出口径一致），缺失桶留空。
-// 供 exportExcel 本地生成 Excel 使用——与 _faultBucketGrid 的区别：保留原始数值而非 0/1。
+// 供 exportData 本地生成 CSV 使用——与 _faultBucketGrid 的区别：保留原始数值而非 0/1。
 function _bucketGridNum(series, startStr, iv, fromB) {
   const out = { labels: [], values: [] };
   // startStr 来自 queryHistory 存的 body.start_time，已是补过秒的 ISO 格式（如 2026-11-03T10:00:00），
@@ -2461,7 +2461,7 @@ async function queryHistory() {
       throw new Error(d.detail || ('接口返回 ' + resp.status));
     }
     const data = await resp.json();
-    // 存窗口参数：exportExcel 本地生成时做桶对齐要用（服务端响应不含 start/end）
+    // 存窗口参数：exportData 本地生成时做桶对齐要用（服务端响应不含 start/end）
     lastQueryData = { ...data, start_time: body.start_time, end_time: body.end_time };
     drawChart(data);
     document.getElementById('btnExport').disabled = false;
@@ -2586,7 +2586,7 @@ function drawChart(data) {
 // 导出 CSV：本地生成（所见即所得）。数据来自最近一次查询结果 lastQueryData，
 // 不再回服务端重新生成——旧版 /api/v1/history/export 同步跑 openpyxl 会阻塞整个服务（P1-1，已废弃）。
 // 2026-12-03 定版：与弹窗导出统一 CSV（带 BOM，时间用 ="..." 包裹防 Excel 转日期格式）。
-async function exportExcel() {
+async function exportData() {
   if (!lastQueryData || !lastQueryData.series || !lastQueryData.series.length) {
     toast('请先点击「查询」，导出的就是画面上这份结果');
     return;
@@ -2789,7 +2789,7 @@ function closePopup() {
   document.getElementById('popupOverlay').classList.remove('open');
 }
 
-function exportPopupExcel() {
+function exportPopupData() {
   if (!popupNode || !popupHistData) { toast('请先查询历史数据'); return; }
   const series = popupHistData.series || [];
   if (series.length === 0 || !series[0].points || series[0].points.length === 0) {
