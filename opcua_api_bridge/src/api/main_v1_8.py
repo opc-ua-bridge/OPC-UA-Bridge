@@ -964,11 +964,16 @@ app.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
 
 # Prometheus 指标端点
 @app.get("/metrics", tags=["监控"])
-async def metrics():
-    """Prometheus 指标端点"""
+async def metrics(user: Dict[str, Any] = Depends(get_current_user)):
+    """Prometheus 指标端点（S1-2 鉴权加固，2026-12-07）。
+
+    暴露进程/节点/错误计数等内部信息，服务经 Tailscale 可达，
+    必须带 Bearer 令牌（与看板同源）。Prometheus 抓取配置需带 Authorization header。
+    /health 保持免鉴权（只返回脱敏后的健康摘要，供探活使用）。
+    """
     from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
     from starlette.responses import Response
-    
+
     return Response(
         content=generate_latest(metrics_registry),
         media_type=CONTENT_TYPE_LATEST
