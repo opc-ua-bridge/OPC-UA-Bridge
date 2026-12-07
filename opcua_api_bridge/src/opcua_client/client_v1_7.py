@@ -159,13 +159,18 @@ INITIAL_GRACE = 15
 PUSH_BACKOFF_LADDER = (20, 60, 180, 500)
 
 # Session 满时的软重试策略。
-#   背景：session_timeout 放宽到 600000ms(10分钟) 后，连接非正常断开时旧 Session
+#   背景：session_timeout 放宽到 600000ms(10 分钟) 后，连接非正常断开时旧 Session
 #   最长要 10 分钟才被服务器回收，抢着重连就会撞 BadTooManySessions。
-#   旧逻辑：撞上即 os._exit(2)，而 NSSM 对该退出码配的是不重启 → 必须人工处理。
-#   新逻辑：先退避重试 SESSION_FULL_MAX_RETRY 次，Session 最迟 600s 会被自动回收，
-#   重试总能排到空位；全部耗尽仍失败才退回自杀，兜底语义保留。
+#   旧逻辑：撞上即 os._exit(2)。但 NSSM 实配 AppRestartDelay=60s 无条件重启（与
+#   当年注释"不重启"相反，2026-12-07 日志实锤），自杀只会形成重启风暴、断链 16 分钟。
+#   新逻辑（2026-12-07 定版）：前 2 次快速软重试（120/300s），耗尽后转入
+#   SESSION_FULL_SLOW_RETRY=300s 无限慢重试，进程保活永不自杀，孤儿释放后自然连上。
 SESSION_FULL_MAX_RETRY = 2
 SESSION_FULL_BACKOFF = (120, 300)
+# 软重试耗尽后的无限慢重试间隔（2026-12-07 定版，替代 os._exit(2) 自杀）。
+# session_timeout=600s ⇒ 孤儿最迟 600s 释放；300s 一试（超时的一半），
+# 释放后最多 300s 内连上，恢复上界 ≈ 900s，无需人工、不再雪崩。
+SESSION_FULL_SLOW_RETRY = 300
 
 # 网络不可达时的退避策略（区别于正常连接失败的 1800s）。
 # 场景：开机后网络栈未就绪 / 路由未建立 / 网线未插 / 交换机或服务器断电。
@@ -753,10 +758,12 @@ class OPCUAClient:
             if is_session_full:
                 # Session 满：绝大多数情况是上一次连接的会话尚未被服务器回收
                 #（session_timeout=10min ⇒ 异常断开后最长 600s 才释放）。
-                # 旧逻辑此处直接 os._exit(2)，而 NSSM 对该退出码配的是不重启 → 必须人工到场。
-                # 改为先退避重试 SESSION_FULL_MAX_RETRY 次（Session 最迟 600s 自动回收，
-                # 重试总能排到空位），耗尽仍失败才退回自杀，兜底语义保留。
-                # 这样也让 PUSH_BACKOFF_LADDER 的激进首探(20s)变得安全。
+                # 2026-12-07 定版：永不自杀，无限慢重试。
+                # 旧逻辑软重试 2 次耗尽后 os._exit(2)，但 NSSM 实配 AppRestartDelay=60s
+                # 无条件重启（代码注释"不重启"与现实相反，当日实锤），形成重启风暴：
+                # 每轮 7 分钟还新增连接尝试，孤儿 × 10min 超时叠加，断链 16 分钟。
+                # 现改为：前 2 次快速软重试（120/300s），耗尽后每 300s 慢重试一次
+                # （= session_timeout 一半），孤儿释放后最多 300s 内连上，恢复上界 900s。
                 self._session_full_retry += 1
                 if self._session_full_retry <= SESSION_FULL_MAX_RETRY:
                     idx = min(self._session_full_retry - 1,
@@ -774,12 +781,17 @@ class OPCUAClient:
                     OPC_CONNECTION_STATUS.set(0)
                     return False
 
-                logger.error("session_full_fatal",
-                           error=str(e),
-                           attempts=self._session_full_retry,
-                           message="OPC UA Session已满且软重试耗尽，以退出码2终止进程，禁止自动重启")
-                import os
-                os._exit(2)
+                # 慢重试：进程保活，每 SESSION_FULL_SLOW_RETRY 秒试一次，直到孤儿全部到期
+                delay = SESSION_FULL_SLOW_RETRY
+                self._retry_after = time.time() + delay
+                logger.error("session_full_slow_retry",
+                             error=str(e)[:100],
+                             attempt=self._session_full_retry,
+                             retry_after=delay,
+                             message=f"OPC UA Session已满，软重试已耗尽，"
+                                     f"转入{delay}秒周期慢重试（孤儿会话最迟600s自动回收），进程保活不退出")
+                OPC_CONNECTION_STATUS.set(0)
+                return False
             else:
                 # 防御层：即使 TCP 预检通过，实际连接仍可能因网络瞬断失败
                 err_str = str(e).lower()
