@@ -2598,19 +2598,11 @@ async function exportData() {
 
   // 桶对齐（与画图同口径）：每行 = 时间 + 每点位一列，缺失桶留空
   const startMs = new Date(lastQueryData.start_time || '').getTime();
-  // 全局起始桶：取所有序列最早数据点所在桶，保证多序列时间轴对齐且不带断链期空白
-  // （2026-12-07 修复：旧版从查询窗口起点铺满，断链恢复场景下导出全空）
-  let gMinB = Infinity;
-  for (const s of lastQueryData.series) {
-    for (const p of (s.points || [])) {
-      const tMs = new Date(String(p.timestamp).replace(/\.\d+$/, '')).getTime();
-      if (!isNaN(tMs) && tMs >= startMs && iv > 0) {
-        const b = Math.floor((tMs - startMs) / 1000 / iv);
-        if (b < gMinB) gMinB = b;
-      }
-    }
-  }
-  if (!isFinite(gMinB)) gMinB = 0;
+  // 起始桶固定为 0（查询窗口起点）：断链期统一保留空白行，便于从 CSV 看出断链区间。
+  // 2026-12-07 定版（用户明确要求）：断链不剔除、留空白；两次断链（00:00~16:34、
+  // 17:15~17:17）处理方式一致。行数用网格真实长度，避免旧版"从窗口起点铺 +
+  // 行数用 points.length"导致只导出前 N 行全空的问题。多序列共用同一时间轴。
+  const gMinB = 0;
   const grids = lastQueryData.series.map(s => _bucketGridNum(s.points, lastQueryData.start_time, iv, gMinB));
   // 行数用网格真实长度（2026-12-07 修复：旧版用 points.length，与桶索引脱节）
   const nRows = Math.max(0, ...grids.map(g => g.labels.length));
