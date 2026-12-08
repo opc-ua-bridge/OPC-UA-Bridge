@@ -777,6 +777,17 @@ class OPCUAClient:
 
         except Exception as e:
             err_str = str(e).lower()
+
+            async def _close_partial():
+                """清理半开连接：Session 满时 OpenSecureChannel 已成功、
+                CreateSession 才被拒，不主动关闭会在 30s 敲门节奏下
+                累积残留 SecureChannel 与客户端 socket（2026-12-08 补）。"""
+                if client is not None:
+                    try:
+                        await client.disconnect()
+                    except Exception:
+                        pass
+
             is_session_full = "session" in err_str and "max" in err_str
 
             if is_session_full:
@@ -803,6 +814,7 @@ class OPCUAClient:
                                            f"第{self._session_full_retry}/{SESSION_FULL_MAX_RETRY}次退避，"
                                            f"{delay}秒后重试")
                     OPC_CONNECTION_STATUS.set(0)
+                    await _close_partial()
                     return False
 
                 # 慢重试：进程保活，每 SESSION_FULL_SLOW_RETRY(30s) 试一次，直到孤儿释放。
@@ -819,6 +831,7 @@ class OPCUAClient:
                                 message=f"OPC UA Session已满，软重试已耗尽，"
                                         f"转入{delay}秒周期慢重试（孤儿会话最迟180s自动回收），进程保活不退出")
                 OPC_CONNECTION_STATUS.set(0)
+                await _close_partial()
                 return False
             else:
                 # 防御层：即使 TCP 预检通过，实际连接仍可能因网络瞬断失败
