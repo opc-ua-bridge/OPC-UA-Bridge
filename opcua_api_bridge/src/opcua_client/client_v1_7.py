@@ -164,13 +164,14 @@ PUSH_BACKOFF_LADDER = (20, 60, 180, 500)
 #   旧逻辑：撞上即 os._exit(2)。但 NSSM 实配 AppRestartDelay=60s 无条件重启（与
 #   当年注释"不重启"相反，2026-12-07 日志实锤），自杀只会形成重启风暴、断链 16 分钟。
 #   新逻辑（2026-12-07 定版）：前 2 次快速软重试（120/300s），耗尽后转入
-#   SESSION_FULL_SLOW_RETRY=300s 无限慢重试，进程保活永不自杀，孤儿释放后自然连上。
+#   SESSION_FULL_SLOW_RETRY=30s 无限慢重试，进程保活永不自杀，孤儿释放后自然连上。
 SESSION_FULL_MAX_RETRY = 2
 SESSION_FULL_BACKOFF = (120, 300)
-# 软重试耗尽后的无限慢重试间隔（2026-12-07 定版，替代 os._exit(2) 自杀）。
-# session_timeout=600s ⇒ 孤儿最迟 600s 释放；300s 一试（超时的一半），
-# 释放后最多 300s 内连上，恢复上界 ≈ 900s，无需人工、不再雪崩。
-SESSION_FULL_SLOW_RETRY = 300
+# 软重试耗尽后的无限慢重试间隔（2026-12-08 定版：300 → 30）。
+# 被拒的 create_session 不占槽位，30s 一次敲门无害且抢得更快：
+# session_timeout=180s ⇒ 孤儿最迟 180s 释放，30s 一试，
+# 释放后最多 30s 内连上，恢复上界 ≈ 210s（旧 600s+300s ≈ 900s）。
+SESSION_FULL_SLOW_RETRY = 30
 
 # 网络不可达时的退避策略（区别于正常连接失败的 1800s）。
 # 场景：开机后网络栈未就绪 / 路由未建立 / 网线未插 / 交换机或服务器断电。
@@ -266,6 +267,23 @@ class _SubHandler:
         # 这是 _push_fail_streak 唯一的清零点：只有数据真的流起来了，
         # 才能证明「上一次故障已恢复」，而不是仅仅「TCP 又连上了」。
         self._client_ref._push_fail_streak = 0
+
+    async def status_change_notification(self, subscription, status):
+        """
+        服务器下发订阅状态变更时记录原因码（2026-12-08 补齐）。
+        此前未实现该方法，asyncua 只打一行通用警告，服务器给的故障原因被静默丢弃，
+        断链排查始终缺「谁先动手」的直接证据。实测断链前必有此通知：
+        - Bad_Timeout   → 服务器认为我们停止了会话活动（链路静默/事件循环卡顿）
+        - Bad_Shutdown  → 服务器自身在重启
+        记录后不改变任何重连行为，纯观测点。
+        """
+        logger.error(
+            "subscription_status_change",
+            status=str(status),
+            code=getattr(status, "value", getattr(status, "code", None)),
+            message=f"服务器下发订阅状态变更：{status}。"
+                    f"Bad_Timeout=服务器判定我们停止活动（查链路静默/本机卡顿）；"
+                    f"Bad_Shutdown=服务器在重启。本次断链直接原因见此码")
 
 
 class OPCUAClient:
@@ -725,10 +743,16 @@ class OPCUAClient:
             if self.password:
                 client.set_password(self.password)
             self._configure_security(client)
-            # 会话超时：原 60000ms(60秒) 过短，位号扩容到 309 个后跨网段订阅负载变高，
-            # 60 秒窗口内一旦续期失手服务器就删会话 → BadSessionIdInvalid → 推送停止。
-            # 放宽到 600000ms(10分钟)，与 asyncua 默认量级(1小时)接近，大幅降低会话被误删概率。
-            client.session_timeout = 600000
+            # 会话超时 180000ms(3 分钟)，2026-12-08 定版。
+            # 该值决定「链路静默多久后服务器删除会话」：
+            # - 600s(旧值)：异常断开后死会话在服务器占位满 10 分钟，把网卡闪断/
+            #   掉电等 10 秒事故放大成 13 分钟数据黑洞（12-07/12-08 日志实锤）。
+            # - 60s(更早)：比 PUSH_TIMEOUT(120s) 还短，事件循环卡顿即误杀活会话
+            #   → BadSessionIdInvalid 频发，已被淘汰。
+            # - 180s：大于 120s 判定线留 60s 余量——活会话必在我们自己重连前
+            #   被处理，无误杀路径；TCP 重传超时 15~30s，不存在「静默 3 分钟
+            #   但 TCP 不断」的场景，旧 600s 的"熬抖动"价值是伪需求。
+            client.session_timeout = 180000
 
             await client.connect()
             self._client = client
@@ -757,13 +781,13 @@ class OPCUAClient:
 
             if is_session_full:
                 # Session 满：绝大多数情况是上一次连接的会话尚未被服务器回收
-                #（session_timeout=10min ⇒ 异常断开后最长 600s 才释放）。
+                #（session_timeout=3min ⇒ 异常断开后最长 180s 才释放）。
                 # 2026-12-07 定版：永不自杀，无限慢重试。
                 # 旧逻辑软重试 2 次耗尽后 os._exit(2)，但 NSSM 实配 AppRestartDelay=60s
                 # 无条件重启（代码注释"不重启"与现实相反，当日实锤），形成重启风暴：
                 # 每轮 7 分钟还新增连接尝试，孤儿 × 10min 超时叠加，断链 16 分钟。
-                # 现改为：前 2 次快速软重试（120/300s），耗尽后每 300s 慢重试一次
-                # （= session_timeout 一半），孤儿释放后最多 300s 内连上，恢复上界 900s。
+                # 现改为：前 2 次快速软重试（120/300s），耗尽后每 30s 慢重试一次，
+                # 孤儿释放后最多 30s 内连上，恢复上界 ≈ 210s（2026-12-08 调优）。
                 self._session_full_retry += 1
                 if self._session_full_retry <= SESSION_FULL_MAX_RETRY:
                     idx = min(self._session_full_retry - 1,
@@ -781,15 +805,19 @@ class OPCUAClient:
                     OPC_CONNECTION_STATUS.set(0)
                     return False
 
-                # 慢重试：进程保活，每 SESSION_FULL_SLOW_RETRY 秒试一次，直到孤儿全部到期
+                # 慢重试：进程保活，每 SESSION_FULL_SLOW_RETRY(30s) 试一次，直到孤儿释放。
+                # 首条打 info 说明已转入慢重试，其后每 10 轮才打一条（30s 周期全天
+                # 2880 条会刷屏，节流后每天最多 ~288 条且首条必现）。
                 delay = SESSION_FULL_SLOW_RETRY
                 self._retry_after = time.time() + delay
-                logger.error("session_full_slow_retry",
-                             error=str(e)[:100],
-                             attempt=self._session_full_retry,
-                             retry_after=delay,
-                             message=f"OPC UA Session已满，软重试已耗尽，"
-                                     f"转入{delay}秒周期慢重试（孤儿会话最迟600s自动回收），进程保活不退出")
+                if (self._session_full_retry == SESSION_FULL_MAX_RETRY + 1
+                        or self._session_full_retry % 10 == 0):
+                    logger.info("session_full_slow_retry",
+                                error=str(e)[:100],
+                                attempt=self._session_full_retry,
+                                retry_after=delay,
+                                message=f"OPC UA Session已满，软重试已耗尽，"
+                                        f"转入{delay}秒周期慢重试（孤儿会话最迟180s自动回收），进程保活不退出")
                 OPC_CONNECTION_STATUS.set(0)
                 return False
             else:
