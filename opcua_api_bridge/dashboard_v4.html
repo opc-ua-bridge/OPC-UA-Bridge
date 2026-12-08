@@ -6,7 +6,7 @@
 <title>YMT 数字化看板 (V4.0)</title>
 <script src="/static/chart.umd.js"></script>
 <style>
-:root { --bg: #0d1117; --card: #161b22; --border: #30363d; --text: #e6edf3; --text2: #b6c2cf; --accent: #58a6ff; --green: #3fb950; --red: #f85149; --orange: #d29922; }
+:root { --bg: #0d1117; --card: #161b22; --border: #30363d; --text: #b6c2cf; --text2: #b6c2cf; --accent: #58a6ff; --green: #3fb950; --red: #f85149; --orange: #d29922; }
 * { margin: 0; padding: 0; box-sizing: border-box; }
 body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
 .header { background: var(--card); border-bottom: 1px solid var(--border); padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; }
@@ -221,7 +221,7 @@ table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
     </div>
     <button onclick="doLogin()">登 录</button>
     <div class="err-msg" id="loginErr"></div>
-    <div style="text-align:center;font-size:11px;color:var(--text2);margin-top:16px;opacity:0.7">Powered by ZhangJiaqi</div>
+    <div style="text-align:center;font-size:12px;color:var(--text2);margin-top:16px">Powered by 张佳骐</div>
   </div>
 </div>
 
@@ -317,7 +317,7 @@ table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
 </div>
 
 <div class="header">
-  <h1>YMT 数字化看板 <span style="font-size:12px;color:var(--green);font-weight:normal;background:#1a2a1a;border-radius:4px;padding:2px 8px;margin-left:8px">V4.0</span><span style="font-size:11px;color:var(--text2);margin-left:8px;opacity:0.7">Powered by ZhangJiaqi</span></h1>
+  <h1>YMT 数字化看板 <span style="font-size:12px;color:var(--green);font-weight:normal;background:#1a2a1a;border-radius:4px;padding:2px 8px;margin-left:8px">V4.0</span><span style="font-size:12px;color:var(--text2);margin-left:8px">Powered by 张佳骐</span></h1>
   <div style="display:flex;gap:8px;align-items:center">
     <span class="status pending" id="dataStatus" title="采集状态：正在获取…">● 正在连接…</span>
     <span id="acctWho" style="font-size:12px;color:var(--text2)"></span>
