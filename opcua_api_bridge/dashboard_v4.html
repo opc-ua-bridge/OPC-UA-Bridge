@@ -1028,6 +1028,7 @@ async function doLogin() {
       err.textContent = '';
       document.getElementById('loginOverlay').classList.add('hidden');
       applyMeToHeader();
+      resetSimState();      // 换账户登录：不继承上一账户的仿真态
       startPollLoop();
       if (ME.must_change_pw) setTimeout(openAcctSelf, 300);
     } else {
@@ -1053,6 +1054,7 @@ function doLogout() {
   } finally {
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     ME = null;
+    resetSimState();                       // 退出时清空仿真态，避免换账户残留
     const who  = document.getElementById('acctWho');      if (who)  who.textContent = '';
     const mgmt = document.getElementById('btnUserMgmt');  if (mgmt) mgmt.style.display = 'none';
     const ov   = document.getElementById('loginOverlay'); if (ov)   ov.classList.remove('hidden');
@@ -2446,6 +2448,15 @@ function toggleSim() {
     if (btn) btn.classList.add('on');
     toast('仿真已开启：假值仅用于演示，不写入数据库，ERR 全部为 0');
   }
+}
+// 仿真对所有账户开放（不检查 ME.role），但状态按会话隔离：
+// 退出/换账户时清空仿真态，避免下一个账户继承上一个账户的假值。
+function resetSimState() {
+  SIM.enabled = false;
+  SIM.bases = {};
+  SIM.errNodes = new Set();
+  const btn = document.getElementById('simBtn');
+  if (btn) { btn.classList.remove('on'); btn.style.display = 'none'; }
 }
 
 async function pollRealtime() {
