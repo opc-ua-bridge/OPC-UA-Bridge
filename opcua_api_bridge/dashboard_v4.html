@@ -15,6 +15,9 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; b
 .header .status.online { background: #1a3a1a; color: var(--green); }
 .header .status.offline { background: #3a1a1a; color: var(--red); }
 .header .status.pending { background: #3a2f1a; color: var(--orange); }
+.header .sim-btn { font-size:12px; padding:4px 10px; border-radius:12px; border:1px solid var(--border); background:var(--bg); color:var(--orange); cursor:pointer; }
+.header .sim-btn:hover { border-color:var(--orange); }
+.header .sim-btn.on { background:var(--orange); color:var(--bg); border-color:var(--orange); }
 .main { padding: 16px 24px; display: flex; flex-direction: column; gap: 16px; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
 .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; cursor: pointer; transition: border-color 0.15s; }
@@ -320,6 +323,7 @@ table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
   <h1>YMT 数字化看板 <span style="font-size:12px;color:var(--green);font-weight:normal;background:#1a2a1a;border-radius:4px;padding:2px 8px;margin-left:8px">V4.0</span><span style="font-size:12px;color:var(--text2);margin-left:8px">Powered by 张佳骐</span></h1>
   <div style="display:flex;gap:8px;align-items:center">
     <span class="status pending" id="dataStatus" title="采集状态：正在获取…">● 正在连接…</span>
+    <button class="sim-btn" id="simBtn" style="display:none" onclick="toggleSim()" title="仅在 OPC 断开时可用：用本地假值演示实时卡片，假值不写入数据库，ERR 恒为 0">🎭 仿真</button>
     <span id="acctWho" style="font-size:12px;color:var(--text2)"></span>
     <button class="hdr-btn" id="btnNodeSync" style="display:none" onclick="openNodeSyncDialog()" title="导入最新点位清单并同步点位 / sheet / 仪表类型">🔄 点位同步</button>
     <button class="hdr-btn" onclick="openReportDialog()" title="导出所有订阅点位的历史数据报表（多 sheet）">📊 报表导出</button>
@@ -2393,10 +2397,74 @@ function clearFaultFilters() {
 }
 
 // ---------- 实时轮询 ----------
+// 仿真模式（纯前端）：假值只写内存 latestVals，不请求 batch-read、不写 SQLite。
+// 进入/退出只影响浏览器本地状态；OPC 恢复时由 /health 的 opcua_connected 自动退出。
+const SIM = { enabled: false, bases: {}, errNodes: new Set() };
+function simDefaultBase(p) {
+  const u = String(p.unit || '').toLowerCase();
+  const k = String(p.kind || '');
+  if (u.indexOf('hz') >= 0) return 50;
+  if (u.indexOf('℃') >= 0 || u.indexOf('°c') >= 0 || k.indexOf('温度') >= 0) return 60;
+  if (u.indexOf('mpa') >= 0 || u.indexOf('kpa') >= 0) return 0.5;
+  if (u.indexOf('%') >= 0) return 50;
+  if (u === 'a' || k.indexOf('电流') >= 0) return 20;
+  return 50;
+}
+function simBuildBases() {
+  SIM.bases = {}; SIM.errNodes = new Set();
+  for (const p of ALL_POINTS) {
+    const id = nsPrefix() + p.id;
+    if (p.err) SIM.errNodes.add(nsPrefix() + p.err);
+    const cached = latestVals[id];
+    let base = Number(cached && cached.value);
+    if (!isFinite(base) || base <= 0) base = simDefaultBase(p);
+    SIM.bases[id] = { base: base, phase: Math.random() * 6.28, period: 8000 + Math.random() * 12000 };
+  }
+  for (const nid of SIM.errNodes) SIM.bases[nid] = { base: 0, phase: 0, period: 1 };
+}
+function simTick() {
+  const t = Date.now();
+  const q = faultSemantics().quality_good || 'Good';
+  for (const id in SIM.bases) {
+    const b = SIM.bases[id];
+    const factor = b.base === 0 ? 0 : 1 + 0.02 * Math.sin(t / b.period + b.phase) + (Math.random() - 0.5) * 0.006;
+    latestVals[id] = { node_id: id, value: b.base * factor, quality: q,
+                       timestamp: new Date().toISOString(), source: 'simulation' };
+  }
+  for (const nid of SIM.errNodes) latestVals[nid] = { node_id: nid, value: 0, quality: q,
+      timestamp: new Date().toISOString(), source: 'simulation' };
+}
+function toggleSim() {
+  const btn = document.getElementById('simBtn');
+  if (SIM.enabled) {
+    SIM.enabled = false;
+    if (btn) btn.classList.remove('on');
+    toast('已退出仿真，恢复真实采集数据');
+  } else {
+    simBuildBases();
+    SIM.enabled = true;
+    if (btn) btn.classList.add('on');
+    toast('仿真已开启：假值仅用于演示，不写入数据库，ERR 全部为 0');
+  }
+}
+
 async function pollRealtime() {
   try {
     const healthResp = await authFetch(API.health);
     const health = await healthResp.json();
+
+    // 仿真按钮显隐：只由 /health 的 opcua_connected 判据驱动，不增加请求。
+    // OPC 恢复时自动退出仿真，避免真数据来了还显示假值。
+    const simBtn = document.getElementById('simBtn');
+    if (simBtn) {
+      const normal = health.opcua_connected === true && health.collect_status !== 'push_timeout';
+      simBtn.style.display = normal ? 'none' : '';
+      if (normal && SIM.enabled) {
+        SIM.enabled = false;
+        simBtn.classList.remove('on');
+        toast('OPC 已恢复，自动退出仿真');
+      }
+    }
 
     // dataStatus 两个时间字段的语义（别混用）：
     //   cache_freshness_seconds = 最后一次写缓存距今，系统活着它就一直很小 → 用来判断「系统是否断链」
@@ -2413,14 +2481,16 @@ async function pollRealtime() {
       // 具体原因（重连中、等待首批、写入卡住、数值静默）全部收进悬浮提示，不占主状态栏。
       const PUSH_SILENT = 300;   // 超过此时长没有任何点位数值变化 → 视为数据未更新（秒）
       let level;
-      if (!health.opcua_connected || st === 'push_timeout') level = 'offline';
+      if (SIM.enabled) level = 'sim';
+      else if (!health.opcua_connected || st === 'push_timeout') level = 'offline';
       else if (st === 'waiting_first_push' || fresh < 0 || fresh > 30 || push > PUSH_SILENT) level = 'nodata';
       else level = 'ok';
 
       const LEVEL_UI = {
         offline: ['⚠ 连接已断开', 'status offline'],
         nodata:  ['⚠ 数据未更新', 'status pending'],
-        ok:      ['● 采集正常', 'status online']
+        ok:      ['● 采集正常', 'status online'],
+        sim:     ['🎭 仿真演示中', 'status pending']
       };
       dstat.textContent = LEVEL_UI[level][0];
       dstat.className = LEVEL_UI[level][1];
@@ -2432,7 +2502,9 @@ async function pollRealtime() {
         '采集状态：' + fmtCollectStatus(st),
         '数值变化：' + (fmtAge(push) || '尚未收到数据')
       ];
-      if (level === 'offline') {
+      if (level === 'sim') {
+        lines.push('说明：当前显示本地生成的假值，不写入数据库；历史 / 故障 / 导出仍是真实数据。');
+      } else if (level === 'offline') {
         lines.push('说明：桥接器连不上 OPC 服务器，下方数据不是最新的。');
       } else if (level === 'nodata') {
         // 写入卡住比「值没变化」更严重，优先说明
@@ -2460,14 +2532,19 @@ async function pollRealtime() {
     }
 
     if (!BATCH_NODES.length) return;
-    const valsResp = await authFetch(API.batchRead, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(BATCH_NODES.map(n => nsPrefix() + n))
-    });
-    const valsData = await valsResp.json();
-    latestVals = {};
-    for (const r of (valsData.results || [])) latestVals[r.node_id] = r;
+    if (SIM.enabled) {
+      // 仿真分支：只在浏览器内存生成假值，不请求 batch-read、不经过后端、不写 SQLite。
+      simTick();
+    } else {
+      const valsResp = await authFetch(API.batchRead, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(BATCH_NODES.map(n => nsPrefix() + n))
+      });
+      const valsData = await valsResp.json();
+      latestVals = {};
+      for (const r of (valsData.results || [])) latestVals[r.node_id] = r;
+    }
     renderCardsFromState();
 
     if (typeof popupNode !== 'undefined' && popupNode) {
@@ -2480,6 +2557,14 @@ async function pollRealtime() {
       }
     }
   } catch (e) {
+    if (SIM.enabled) {
+      // 仿真是纯前端的：后端完全无响应时仍继续刷新假值，状态栏保持仿真标识。
+      simTick();
+      renderCardsFromState();
+      const ds = document.getElementById('dataStatus');
+      if (ds) { ds.textContent = '🎭 仿真演示中'; ds.className = 'status pending'; }
+      return;
+    }
     const d2 = document.getElementById('dataStatus');
     if (d2) {
       d2.textContent = '⚠ 服务无响应';
