@@ -147,10 +147,12 @@ def init_user_db() -> Dict[str, Any]:
                     "INSERT INTO users (username, password_hash, role, display_name,"
                     " totp_secret, active, must_change_pw, created_at)"
                     " VALUES (?,?,?,?,?,?,?,?)",
-                    # must_change_pw 置 0：账号默认密码由用户指定，不强制首登改密；
-                    # 管理员在"用户管理"里给别人重置密码时才置 1。
+                    # must_change_pw 置 1：引导建出的 admin 用的是 .env 里的出厂密码
+                    # （换厂场景约定 000000），首次登录必须改密；前端检测该标记
+                    # 自动弹出账号设置页，改密后自动清除。管理员在"用户管理"里
+                    # 给别人重置密码时也置 1。
                     (env_user, hash_password(env_pass), ROLE_ADMIN, "系统管理员",
-                     (settings.DASHBOARD_TOTP_SECRET or "").strip(), 1, 0, time.time()),
+                     (settings.DASHBOARD_TOTP_SECRET or "").strip(), 1, 1, time.time()),
                 )
                 result["bootstrapped"] = True
                 result["username"] = env_user
