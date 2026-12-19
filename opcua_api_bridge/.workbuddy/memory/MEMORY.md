@@ -55,6 +55,11 @@
 - 换机 B：users.db 必须从备份恢复，账号原样保留。
 - 引导逻辑在 `src/auth/users.py init_user_db()`；该改动只影响 users 表为空路径，生产（users 表非空）行为零差异，待下次合并重启生效。软强制=前端弹窗+警示条；硬拦截（API 403）未做，需要再加中间件。
 
+## 关键配置随 git 分发（2026-12-19 用户定，仓库已公开）
+- **点位清单.xlsx、电机测点表.xlsx、点位清单_空白模板.xlsx、naming_rules.json、health_thresholds.json 等"用户必须拿到的东西"全部 tracked 在 git 里，公开仓库任何人 pull 即得**（已核实 tracked、未被 ignore）。
+- 用户拿到的是**结构模板 + 本厂示例**；换厂现场按 SKILL 的「点位与电机适配指南」改成本厂内容（列名/后缀/故障语义/前缀每家不同，表头列名是唯一语义入口，认列名不认列号，认不出 PV 硬失败）。
+- SKILL 路由：用户问"故障不叫 ERR / 实时值不叫 PV / 前缀不一样 / 怎么加点位电机" → 读 `references/点位与电机适配指南.md`。
+
 ## 失败经验
 - Windows PowerShell 5.1 读 UTF-8 无 BOM 的 `.ps1` 按 ANSI 解码致中文注释乱码、引号解析报"字符串缺少终止符"：`.ps1` 用纯 ASCII 文案或 UTF-8 with BOM。
 - 派生 ERR 位号曾写 `pv_short[:-4]` 硬截".PV"把 `IIAS_05A102.PV` 截成 `IIAS_05A10.ERR`：截后缀必须 `[:-len(suffix)]`，禁手写字符数。
