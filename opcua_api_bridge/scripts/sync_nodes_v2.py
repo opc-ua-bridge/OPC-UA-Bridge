@@ -84,6 +84,8 @@ def file_fingerprint(path):
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     parts = []
     for name in wb.sheetnames:
+        if name == '填写说明':
+            continue  # 说明 sheet 不参与指纹，避免改说明文字误触发表格变化
         parts.append(name)
         for row in wb[name].iter_rows(values_only=True):
             parts.append('|'.join('' if v is None else str(v) for v in row))
@@ -181,6 +183,8 @@ def read_table(path, rules=None, with_diagnostics=False):
     }
 
     for name in wb.sheetnames:
+        if name == '填写说明':
+            continue  # 填写说明是给人看的文档 sheet，无位号数据，跳过以免硬失败
         ws = wb[name]
         pv, err, unit, desc = [], OrderedDict(), OrderedDict(), OrderedDict()
         i_pv = i_err = i_unit = i_desc = None

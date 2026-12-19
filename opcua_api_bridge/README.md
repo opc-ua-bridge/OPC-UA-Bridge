@@ -137,7 +137,6 @@ opcua_api_bridge/
 ├── install_service_v1_8.ps1 # NSSM 幂等注册脚本（入口 main_v1_8:app）
 ├── config/
 │   ├── 点位清单.xlsx        # 点位唯一来源
-│   ├── 点位清单_空白模板.xlsx
 │   ├── naming_rules.json    # 仪表前缀 / 故障语义 / ns
 │   └── motors.json          # 电机清单 + 铭牌参数（可任意增减）
 ├── Dockerfile
