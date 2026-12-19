@@ -1,8 +1,11 @@
-# OPC-UA-Bridge 项目记忆
+# OPC-UA-Bridge 项目记忆（历史快照 · 截至 2026-10-23）
 
-> 更新时间：2026-10-23 15:2x（二次精简：1247 行 / 89.9 KB → 508 行 / 38.1 KB）
+> ⚠️ **本文件已过时，仅作历史考古，不要按其中的配置/路径/版本操作。**
+> **当前唯一权威记忆**：`opcua_api_bridge/.workbuddy/memory/MEMORY.md`（内含最新版本、脚本名、配置口径与踩坑）。
+> 2026-12-19 审查发现本文件大量条目与现网不符：生产 API `main_v1_5`→`main_v1_8`、Dashboard `v2`→`v4`、采集客户端 `client.py`→`client_v1_7.py`、监听 `127.0.0.1`→`0.0.0.0`、服务脚本 `install_service.ps1`→`install_service_v1_8.ps1`、多个 bat/月报脚本已删。以内层 MEMORY.md 为准。
+>
+> 原更新时间：2026-10-23 15:2x（二次精简：1247 行 / 89.9 KB → 508 行 / 38.1 KB）
 > 备份：同目录 `MEMORY.md.bak.20261023-1010`（归档前完整版，可回溯）
-> 唯一位置：`OPC-UA-Bridge/.workbuddy/memory/`
 
 ---
 
@@ -56,7 +59,7 @@
 | Git | **PortableGit 路径已失效**（`.workbuddy\vendor\` 为空）。可用：Git Bash 内置 `/mingw64/bin/git`（2.55.0）或 `D:\Program Files\Git\cmd\git.exe`。push 需 `dangerouslyDisableSandbox: true` |
 | NSSM | `D:\Tools\nssm.exe`（v2.24） |
 | Chrome | `C:\Program Files\Google\Chrome\Application\chrome.exe` |
-| OPC 本机 IP | `<IP>`，永久路由 `***/24 → 192.168.10.1` |
+| OPC 本机 IP | `<IP>`，永久路由 `***/24 → <IP>` |
 | Tailscale | 本机 `chinami-2rjmba3` / `<IP>`；第二设备 `v2405a` / `<IP>` |
 
 ---

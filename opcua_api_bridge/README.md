@@ -14,7 +14,7 @@
 [WorkBuddy 分析 / 其他客户端]
 
 看板: /dashboard （V4）
-生产部署: Windows NSSM（install_service.ps1）；Docker 仅作实验性验证。
+生产部署: Windows NSSM（install_service_v1_8.ps1）；Docker 仅作实验性验证。
 ```
 
 ## 快速启动
@@ -30,25 +30,25 @@ cp .env.example .env
 # 修改 OPCUA_ENDPOINT；同构厂 OPCUA_SECURITY_* 留空即可
 
 # 3. 启动（监听所有网卡，局域网可直接访问）
-python -m uvicorn src.api.main_v1_7:app --host 0.0.0.0 --port 8000 --reload
+python -m uvicorn src.api.main_v1_8:app --host 0.0.0.0 --port 8000 --reload
 ```
 
 浏览器打开 http://127.0.0.1:8000/dashboard 进入看板；
-局域网内其它设备用 http://<本机局域网IP>:8000/dashboard（如 http://<IP>:8000/dashboard）；
+局域网内其它设备用 http://<本机局域网IP>:8000/dashboard；
 http://127.0.0.1:8000/docs 查看交互式 API 文档。
 > 本机局域网 IP 可用 `ipconfig` 查「IPv4 地址」；确保对应网卡为「已连接」状态，防火墙放行 TCP 8000。
-`src.api.main:app` 是稳定别名，等同于 `src.api.main_v1_7:app`，供历史文档/测试兼容。
+`src.api.main:app` 是稳定别名，等同于 `src.api.main_v1_8:app`，供历史文档/测试兼容。
 
 ### 方式二：Windows 生产部署（推荐）
 
 以管理员身份运行：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\install_service.ps1
+powershell -ExecutionPolicy Bypass -File .\install_service_v1_8.ps1
 ```
 
 脚本会幂等注册 / 更新 `OPCUABridge` 与 `OPCUAScheduler`，并显式使用
-`src.api.main_v1_7:app` + `0.0.0.0:8000`（监听所有网卡，局域网可直接访问）。已有服务只更新参数，不删除重建。
+`src.api.main_v1_8:app` + `0.0.0.0:8000`（监听所有网卡，局域网可直接访问）。已有服务只更新参数，不删除重建。
 如需改回仅本机访问，把安装脚本与 NSSM 参数中的 `--host 0.0.0.0` 改回 `--host 127.0.0.1` 并重启服务。
 
 ### 方式三：Docker Compose（实验性，不替代 NSSM）
@@ -121,8 +121,8 @@ pytest --cov=src --cov-report=term-missing
 opcua_api_bridge/
 ├── src/
 │   ├── api/
-│   │   ├── main.py          # 稳定入口别名 → main_v1_7.py
-│   │   └── main_v1_7.py     # 当前活跃 FastAPI 应用、路由
+│   │   ├── main.py          # 稳定入口别名 → main_v1_8.py
+│   │   └── main_v1_8.py     # 当前活跃 FastAPI 应用、路由
 │   ├── opcua_client/
 │   │   └── client.py        # OPC UA 异步客户端
 │   ├── monitoring/
@@ -134,7 +134,7 @@ opcua_api_bridge/
 │   ├── test_health.py
 │   ├── test_opcua_client.py
 │   └── test_api.py
-├── install_service.ps1      # NSSM 幂等注册脚本
+├── install_service_v1_8.ps1 # NSSM 幂等注册脚本（入口 main_v1_8:app）
 ├── config/
 │   ├── 点位清单.xlsx        # 点位唯一来源
 │   ├── 点位清单_空白模板.xlsx

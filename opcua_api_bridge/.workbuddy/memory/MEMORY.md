@@ -4,12 +4,14 @@
 - 冻结机制已废除：成功版本直接在原文件改，动手前先备份到项目根 `_backups/`（跨项目规则10/16）。旧冻结对象快照在 `_backups/20261203_cleanup/`。
 - 活跃版本 `src/api/main_v1_8.py` + `dashboard_v4.html`；`main.py` 别名指向 `main_v1_8:app`；Dockerfile/NSSM 均用 v1_8。
 - 备份统一化：所有备份放项目根 `_backups/`（按类别子文件夹+README.txt），禁散落 .bak，删除前先备份。
+- **配置判据优先级（2026-12-19 审查定）**：NSSM 注册表 `AppParameters` > 源码 import 链 > 实际文件存在性 > 记忆文字。现网实测：`main_v1_8:app --host 0.0.0.0`、`main.py` 转发 v1_8（非 v1_7）、客户端 `client_v1_7.py`、服务脚本仅 `install_service_v1_8.ps1`。
+- **唯一记忆目录（用户硬规则，反复强调）**：OPC 项目**只允许一个地方放日志和 MEMORY**，就是本目录 `opcua_api_bridge/.workbuddy/memory/`。**若 MEMORY 太大，可拆成 `MEMORY.md`/`MEMORY1.md`/`MEMORY2.md`……但必须全放在这一个文件夹里，绝不建第二个 memory 目录，也不用指针变相保留第二处。** 原外层 `OPC-UA-Bridge/.workbuddy/memory/` 已于 2026-12-19 全部迁入本目录并删除（41 日志 + MEMORY + automations）；其 MEMORY 的有用知识以 `MEMORY_历史经验存档.md` 留在本目录（配置/版本类过时勿用，经验教训/铁律/方法论仍有效）。完整原件另备份在 `_backups/20261219_外层memory归档/`。冲突日志改名 `2026-10-12_外层.md` / `2026-12-03_外层.md`。
 
 ## 电机测点与清单（唯一真相源）
 - 唯一真相源 `config/电机测点表.xlsx` → `scripts/import_motor_table.py` 生成 `config/motors.json` v2（每台带 points）；**motors.json 禁止手改**。空格=无测点，列可增减换序，额定电流必填。
 - `motor_config.py` 兼容 v1/v2，保留旧6函数签名，新增 `motor_points/points_by_kind/nodes_by_kind/nameplate`；中文测点反查依赖 `load_motor_config()` 返回带 `kinds`。
 - 语义约定：测点表"转速（搅拌）"ZZT_* 是**搅拌转速**非电机轴转速，展示名统一"搅拌转速"，不得用铭牌额定转速 1480 r/min 作基线/阈值，走相对自身 ±5%/±10%。`points_by_kind()` 同时接受"转速"/"搅拌转速"。
-- 当前 10 台真机 05A102~05A111 仅电流+搅拌转速；13 台 06R* 无数据。频率/振动/温度无历史表。新测点须先进 `config/点位清单.xlsx` 并看板点一次「点位同步」才有历史表；`--sync-points` 只追加位号，不代替同步。
+- 当前 23 台电机（05A102~111 + 06R11M10~06R17M10 + 06R41M10~46M10）以 `config/电机测点表.xlsx` 为真相源；真机电流有数据，06R* 无数据。频率/振动/温度无历史表。新测点须先进 `config/点位清单.xlsx` 并看板点一次「点位同步」才有历史表；`import_motor_table.py` 的 `--check-points` 只读检查/提醒未登记位号，绝不写点位清单，也不代替同步。
 - `naming_rules.json` 已补 `振动=[VT,VIT,VBT,VM]`、`频率=[FREQ,HZ,FQI]`（避开 FIT）、`desc` 角色。
 - 阈值独立在 `config/health_thresholds.json`（导入脚本不覆盖）：转速相对漂移 5%/10%、频率 50Hz 偏差 0.2/0.5Hz、振动 ISO10816 2.8/7.1 mm/s RMS、温度 80/95℃，均标"经验值待现场校准"；无数据测点自动跳过不改电流评级。`judge`=`judge_current` 别名，`build_html` 调 `judge_all`。
 
@@ -40,6 +42,12 @@
 - **JS「不包含」必须写 `indexOf(q) < 0`，禁止 `!str.indexOf(q)`**（-1 是 truthy，取反恒 false 致筛选失效）。
 - **规则缓存坑**：`sync_nodes_v2.RULES` import 时加载一次，写 `naming_rules.json` 后必须 `S.RULES = S.load_rules()`，否则当次 apply 用旧规则。点位同步新前缀 `POST /api/v1/nodes/sync/register-kinds` + `web_node_sync.register_kinds()`，预览列输入框，未命名禁止 apply，已登记类型自动沿用（YL 已登记"运行信号"）。
 - **换厂待办随项目改动同步（规则19）**：`docs/换厂同步项目代办.md` 只写 git pull 后仍需现场做的事，能从 git 还原的不写；新增/改动文件逐个问"含本厂数据吗？新厂 pull 后直接用会不会错？"（曾漏判 motor_baseline.json）。**删除后不留空文件夹（规则18）**：清空后连空目录一起删，代码 mkdir(exist_ok=True) 会重建，清理后 `find . -type d -empty` 扫一遍。
+
+## 敏感信息铁律（2026-12-19 从外层 §8.1 补回，曾丢失）
+- **除 `.env` 外任何地方不得明文体现 OPC 服务器信息**：地址、端口、网段一律打码。必须提及时写 `opc.tcp://***`；端口与 IP 同等敏感，网段写法同样禁止。
+- **凭据铁律**：除 `.env` 外任何地方不得出现密码字面量（含注释、示例、记忆、文档、README、HTML）。Tailscale 域名/邮箱/IP 也用 `<域名>`/`<邮箱>`/`<IP>` 占位。
+- **写入记忆/日志时先自检**：新增内容若含真实地址/密码/IP，必须脱敏后再写。此铁律曾因 11-17 记忆迁移丢失，导致 11 月后日志写满真实地址，2026-12-19 全仓脱敏才补回。
+- **GitHub 权限认知**：权限是仓库级非文件/历史级，Read 角色 = clone 全部历史 = 看得到所有敏感信息。要让人看不到敏感只能靠脱敏（当前文件 + 历史），不能靠权限。
 
 ## 失败经验
 - Windows PowerShell 5.1 读 UTF-8 无 BOM 的 `.ps1` 按 ANSI 解码致中文注释乱码、引号解析报"字符串缺少终止符"：`.ps1` 用纯 ASCII 文案或 UTF-8 with BOM。
