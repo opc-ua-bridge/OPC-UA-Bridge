@@ -231,10 +231,13 @@ def main() -> int:
             PENDING_FILE.parent.mkdir(exist_ok=True)
             with open(PENDING_FILE, "a", encoding="utf-8") as fh:
                 fh.write(f"{out}\n")
-            print(f"[WARN] 企微推送失败（退出码 {rc}）。报告已留存本地，"
+            print(f"[WARN] Webhook 推送失败（退出码 {rc}）。报告已留存本地，"
                   f"已登记待推清单 {PENDING_FILE}")
-            print("       人工补推：python scripts/wecom_webhook_push.py --report "
-                  f"reports/{out.name}")
+            print("       降级链：① wecom-cli message aibot sessions list 匹配群名取 chat_id →"
+                  " wecom-cli message aibot send 推群；")
+            print("                ② 群未命中 → wecom-cli identity whoami 推本人单聊，"
+                  "摘要开头注明「Webhook 推送失败，已降级推送，请转发到群」；")
+            print(f"                ③ 人工补推：python scripts/wecom_webhook_push.py --report reports/{out.name}")
             return rc
     return 0
 
