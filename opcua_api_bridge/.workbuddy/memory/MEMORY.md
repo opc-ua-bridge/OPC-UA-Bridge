@@ -1,7 +1,7 @@
 # OPC-UA-Bridge 项目长期记忆
 
 ## 版本与备份
-- 冻结机制已废除：成功版本直接在原文件改，动手前先备份到项目根 `_backups/`（跨项目规则10/16）。旧冻结对象快照在 `_backups/20261203_cleanup/`。
+- 冻结机制已废除：成功版本直接在原文件改，动手前先备份到项目根 `_backups/`（跨项目规则9/10）。旧冻结对象快照在 `_backups/20261203_cleanup/`。
 - 活跃版本 `src/api/main_v1_8.py` + `dashboard_v4.html`；`main.py` 别名指向 `main_v1_8:app`；Dockerfile/NSSM 均用 v1_8。
 - 备份统一化：所有备份放项目根 `_backups/`（按类别子文件夹+README.txt），禁散落 .bak，删除前先备份。
 - **配置判据优先级（2026-12-19 审查定）**：NSSM 注册表 `AppParameters` > 源码 import 链 > 实际文件存在性 > 记忆文字。现网实测：`main_v1_8:app --host 0.0.0.0`、`main.py` 转发 v1_8（非 v1_7）、客户端 `client_v1_7.py`、服务脚本仅 `install_service_v1_8.ps1`。
@@ -41,12 +41,12 @@
 - 看板登录凭据直接自用：admin / `<见.env>`（未绑TOTP，直接JWT）；`.env` 的 DASHBOARD_USERNAME/PASSWORD 是过期 bootstrap 凭据。复用脚本 `D:\WorkBuddy\Claw\dashboard_export.py`（改 NODE/START/END/OUT）。连续5次失败锁300秒。位号/描述反查 `config/点位清单.xlsx` 描述列。
 - **JS「不包含」必须写 `indexOf(q) < 0`，禁止 `!str.indexOf(q)`**（-1 是 truthy，取反恒 false 致筛选失效）。
 - **规则缓存坑**：`sync_nodes_v2.RULES` import 时加载一次，写 `naming_rules.json` 后必须 `S.RULES = S.load_rules()`，否则当次 apply 用旧规则。点位同步新前缀 `POST /api/v1/nodes/sync/register-kinds` + `web_node_sync.register_kinds()`，预览列输入框，未命名禁止 apply，已登记类型自动沿用（YL 已登记"运行信号"）。
-- **换厂待办随项目改动同步（规则19）**：`docs/换厂同步项目代办.md` 只写 git pull 后仍需现场做的事，能从 git 还原的不写；新增/改动文件逐个问"含本厂数据吗？新厂 pull 后直接用会不会错？"（曾漏判 motor_baseline.json）。**删除后不留空文件夹（规则18）**：清空后连空目录一起删，代码 mkdir(exist_ok=True) 会重建，清理后 `find . -type d -empty` 扫一遍。
+- **换厂待办随项目改动同步（跨项目规则13）**：`docs/换厂同步项目代办.md` 只写 git pull 后仍需现场做的事，能从 git 还原的不写；新增/改动文件逐个问"含本厂数据吗？新厂 pull 后直接用会不会错？"（曾漏判 motor_baseline.json）。**删除后不留空文件夹（跨项目规则12）**：清空后连空目录一起删，代码 mkdir(exist_ok=True) 会重建，清理后 `find . -type d -empty` 扫一遍。
 
-## 敏感信息铁律（2026-12-19 从外层 §8.1 补回，曾丢失；已升格为跨项目规则 24）
+## 敏感信息铁律（2026-12-19 从外层 §8.1 补回，曾丢失；已升格为跨项目规则 16）
 - **除 `.env` 外任何地方不得明文体现 OPC 服务器信息**：地址、端口、网段一律打码。必须提及时写 `opc.tcp://***`；端口与 IP 同等敏感，网段写法同样禁止。
 - **凭据铁律**：除 `.env` 外任何地方不得出现密码字面量（含注释、示例、记忆、文档、README、HTML）。Tailscale 域名/邮箱/IP 也用 `<域名>`/`<邮箱>`/`<IP>` 占位。
-- **推送前必须扫描**（跨项目规则 24）：git push 前对暂存内容和提交信息 grep 全部敏感模式，零明文才推。描述脱敏过程的日志本身也不能写敏感原文。
+- **推送前必须扫描**（跨项目规则 16）：git push 前对暂存内容和提交信息 grep 全部敏感模式，零明文才推。描述脱敏过程的日志本身也不能写敏感原文。
 - **写入记忆/日志时先自检**：新增内容若含真实地址/密码/IP，必须脱敏后再写。此铁律曾因 11-17 记忆迁移丢失，导致 11 月后日志写满真实地址，2026-12-19 全仓脱敏 + filter-repo 重写历史才补回。
 - **GitHub 权限认知**：权限是仓库级非文件/历史级，Read 角色 = clone 全部历史 = 看得到所有敏感信息。要让人看不到敏感只能靠脱敏（当前文件 + 历史），不能靠权限。
 

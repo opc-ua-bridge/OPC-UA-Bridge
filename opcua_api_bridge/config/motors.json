@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "description": "由 config/电机测点表.xlsx 导入生成。表格是真相源：表内没有的电机被删除，空单元格 = 该测点不存在。请勿手工编辑本文件，改表格后重新运行导入脚本。",
-  "source_table": "config\\tmp_uploads\\motor_319d139275444226.xlsx",
+  "source_table": "config\\电机测点表.xlsx",
   "node": {
     "ns": 1,
     "prefix": "IIAS_",
