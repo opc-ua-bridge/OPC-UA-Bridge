@@ -13,7 +13,7 @@ Idempotently register or update the NSSM service for OPC-UA-Bridge.
 Run as Administrator:
   powershell -ExecutionPolicy Bypass -File .\install_service.ps1
 
-Custom paths:
+Default NssmExe is tools\nssm.exe in this repo (public domain, bundled). Custom paths:
   powershell -ExecutionPolicy Bypass -File .\install_service.ps1 -PythonExe "D:\Python313\python.exe" -NssmExe "D:\Tools\nssm.exe"
 #>
 
@@ -21,7 +21,7 @@ Custom paths:
 param(
     [string]$ProjectDir = $PSScriptRoot,
     [string]$PythonExe = 'D:\opcua_venv\Scripts\python.exe',
-    [string]$NssmExe = 'D:\Tools\nssm.exe'
+    [string]$NssmExe = (Join-Path $PSScriptRoot 'tools\nssm.exe')
 )
 
 $ErrorActionPreference = 'Stop'
