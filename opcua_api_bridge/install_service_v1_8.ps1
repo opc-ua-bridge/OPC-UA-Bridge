@@ -19,10 +19,21 @@ Default NssmExe is tools\nssm.exe in this repo (public domain, bundled). Custom 
 
 [CmdletBinding()]
 param(
-    [string]$ProjectDir = $PSScriptRoot,
+    [string]$ProjectDir = '',
     [string]$PythonExe = 'D:\opcua_venv\Scripts\python.exe',
-    [string]$NssmExe = (Join-Path $PSScriptRoot 'tools\nssm.exe')
+    [string]$NssmExe = ''
 )
+
+# 2026-12-22 加固：$PSScriptRoot 在受控环境/嵌套 powershell.exe -File 调用下可能为空，
+# 导致依赖它的 param 默认值全部失效（Assert-File 报"参数绑定到参数 Path 为空"）。
+# 兜底链：$PSCommandPath 推算 → Get-Location。显式传参始终优先。
+if (-not $ProjectDir) {
+    if ($PSCommandPath) { $ProjectDir = Split-Path -Parent $PSCommandPath }
+    else { $ProjectDir = (Get-Location).Path }
+}
+if (-not $NssmExe) {
+    $NssmExe = Join-Path $ProjectDir 'tools\nssm.exe'
+}
 
 $ErrorActionPreference = 'Stop'
 
