@@ -21,6 +21,13 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; b
 .main { padding: 16px 24px; display: flex; flex-direction: column; gap: 16px; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
 .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; cursor: pointer; transition: border-color 0.15s; }
+/* 全屏大屏模式（⛶ 全屏）：实时卡片区投屏到车间大屏，卡片放大便于远看；ESC 或按钮退出 */
+#realtimePanel.fs-mode { overflow: auto; }
+#realtimePanel.fs-mode .cards { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+#realtimePanel.fs-mode .card { padding: 16px 18px; }
+#realtimePanel.fs-mode .card .value { font-size: 1.35em; font-weight: 700; }
+#realtimePanel.fs-mode .card .label { font-size: 1.15em; }
+#realtimePanel.fs-mode .fb-title { margin: 4px 0 10px; }
 .card:hover { border-color: var(--accent); }
 .card .label { font-size: 11px; color: #dfe7ee; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card .desc { font-size: 11px; color: #dde4ea; opacity: 1; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -335,7 +342,7 @@ table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
 
 <div class="main">
   <!-- 实时数据卡片区 -->
-  <div class="panel">
+  <div class="panel" id="realtimePanel">
     <div class="filter-bar">
       <h2 class="fb-title">📊 实时数据</h2>
 
@@ -381,6 +388,7 @@ table.acct-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
         <span class="fb-count" id="cardCount">--</span>
         <span class="fb-basket">已选 <b id="basketCnt">0</b> / 20</span>
         <button class="fb-btn" onclick="clearBasket()">清空</button>
+        <button class="fb-btn" id="fsBtn" onclick="toggleRealtimeFullscreen()" title="投屏到车间大屏：把实时卡片区放大到整个屏幕，筛选/搜索照常可用；按 ESC 或再点一次退出">⛶ 全屏</button>
       </div>
     </div>
     <div class="cards" id="realtimeCards"></div>
@@ -1728,6 +1736,34 @@ function renderCardsFromState() {
       '</span> · ' + esc(p.group) + '</div></div>';
   }).join('');
 }
+
+// ---------- 全屏大屏（实时卡片区投屏） ----------
+function toggleRealtimeFullscreen() {
+  const panel = document.getElementById('realtimePanel');
+  const btn = document.getElementById('fsBtn');
+  if (!panel) return;
+  if (!document.fullscreenElement) {
+    const req = panel.requestFullscreen || panel.webkitRequestFullscreen;
+    if (!req) { alert('当前浏览器不支持全屏 API'); return; }
+    const p = req.call(panel);
+    if (p && p.then) {
+      p.then(() => { panel.classList.add('fs-mode'); if (btn) btn.textContent = '⛶ 退出全屏'; })
+       .catch(err => { alert('进入全屏失败：' + (err && err.message ? err.message : err)); });
+    } else {
+      panel.classList.add('fs-mode'); if (btn) btn.textContent = '⛶ 退出全屏';
+    }
+  } else {
+    document.exitFullscreen();
+  }
+}
+document.addEventListener('fullscreenchange', () => {
+  const panel = document.getElementById('realtimePanel');
+  const btn = document.getElementById('fsBtn');
+  if (!document.fullscreenElement && panel) {
+    panel.classList.remove('fs-mode');
+    if (btn) btn.textContent = '⛶ 全屏';
+  }
+});
 
 // ---------- 历史查询取点：来自查询篮 ----------
 function getSelectedNodes() {
