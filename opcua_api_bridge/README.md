@@ -142,6 +142,7 @@ opcua_api_bridge/
 - **JWT**：`SECRET_KEY` 用默认值会**启动即拒绝**（fail-fast）；登录有效期由 `ACCESS_TOKEN_EXPIRE_MINUTES` 控制（模板 480 分钟）
 - **TLS**：远程访问走 Tailscale Serve（HTTPS），不开公网端口
 - **应急账号**：`python scripts/user_admin.py list|reset|add|del|disable|enable|untotp` 直接改 `data/users.db`，立即生效
+- **公共电脑/车间大屏机**：不要让浏览器保存看板密码（否则谁都能点登录进去）——投屏用无痕窗口或改用未保存凭据的账号；**绑定 TOTP 的账号不受浏览器回填影响**（动态码每次手输）
 
 ## 常见问题
 
