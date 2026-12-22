@@ -2,10 +2,14 @@
 
 ## 版本与备份
 - 冻结机制已废除：成功版本直接在原文件改，动手前先备份到项目根 `_backups/`（跨项目规则9/10）。旧冻结对象快照在 `_backups/20261203_cleanup/`。
-- 活跃版本 `src/api/main_v1_8.py` + `dashboard_v4.html`；`main.py` 别名指向 `main_v1_8:app`；Dockerfile/NSSM 均用 v1_8。
+- 活跃版本 `src/api/main_v1_8.py` + `dashboard_v4.html`；`main.py` 别名指向 `main_v1_8:app`；Dockerfile/NSSM 均用 v1_8。**2026-12-22 看板增补「⛶ 全屏」**：实时卡片区投屏（requestFullscreen + .fs-mode 卡片放大），右上角按钮/ESC 退出，改前端刷新即生效。
 - 备份统一化：所有备份放项目根 `_backups/`（按类别子文件夹+README.txt），禁散落 .bak，删除前先备份。
+- **2026-12-22 新增用户工具**：`scripts/gen_secret_key.py` + `生成密钥.bat`（双击生成 SECRET_KEY 自动写入 .env，零依赖）；`scripts/user_admin.py`（账号应急后门）；`scripts/env_crypto.py`（.env⇄.env.enc 加解密）。
 - **配置判据优先级（2026-12-19 审查定）**：NSSM 注册表 `AppParameters` > 源码 import 链 > 实际文件存在性 > 记忆文字。现网实测：`main_v1_8:app --host 0.0.0.0`、`main.py` 转发 v1_8（非 v1_7）、客户端 `client_v1_7.py`、服务脚本仅 `install_service_v1_8.ps1`。
+- **服务验证四层递进（2026-12-22 定）**：① Get-Service Running → ② `netstat` 看 **0.0.0.0**:8000 LISTENING（127.0.0.1 则局域网永远不通）→ ③ `/health` 业务字段 → ④ 跨设备实测（手机连服务器同一 WiFi 访问 `http://<服务器IP>:8000/dashboard`）。**AI 无第④层实测不得断言"局域网已可用"**。修复配置后的重启一律 `tools\nssm.exe restart`（Paused 节流态 Start-Service 使不动）。
+- **AI 受控环境跑 PS 脚本**：`powershell.exe -ExecutionPolicy Bypass -Command "& '绝对路径' -全参数"`（`$PSScriptRoot` 在 -File 嵌套下可能为空，脚本已加兜底但显式传参仍首选）；PS 一律走 PowerShell 工具，不从 Bash 直调。
 - **唯一记忆目录（用户硬规则，反复强调）**：OPC 项目**只允许一个地方放日志和 MEMORY**，就是本目录 `opcua_api_bridge/.workbuddy/memory/`。**若 MEMORY 太大，可拆成 `MEMORY.md`/`MEMORY1.md`/`MEMORY2.md`……但必须全放在这一个文件夹里，绝不建第二个 memory 目录，也不用指针变相保留第二处。** 原外层 `OPC-UA-Bridge/.workbuddy/memory/` 已于 2026-12-19 全部迁入本目录并删除（41 日志 + MEMORY + automations）；其 MEMORY 的有用知识以 `MEMORY_历史经验存档.md` 留在本目录（配置/版本类过时勿用，经验教训/铁律/方法论仍有效）。完整原件另备份在 `_backups/20261219_外层memory归档/`。冲突日志改名 `2026-10-12_外层.md` / `2026-12-03_外层.md`。
+- **2026-12-22 起新增 `2026-12-22.md`（真机测试整改日全账）**：当日 SKILL v1.2.1→v1.7.1 六个版本、仓库 8 个 commit 的完整记录与教训清单。
 
 ## 电机测点与清单（唯一真相源）
 - 唯一真相源 `config/电机测点表.xlsx` → `scripts/import_motor_table.py` 生成 `config/motors.json` v2（每台带 points）；**motors.json 禁止手改**。空格=无测点，列可增减换序，额定电流必填。
